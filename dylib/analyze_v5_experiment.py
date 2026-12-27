@@ -154,6 +154,7 @@ def read_trace(
                 total += 1
                 if first_sample is None:
                     first_sample = sample_no
+                    first_mono = mono
                 if previous_sample is not None:
                     if sample_no != previous_sample + 1:
                         gaps += 1
@@ -463,7 +464,10 @@ def overall_verdict(results: list[dict[str, Any]]) -> dict[str, Any]:
     outcomes = {kind: [] for kind in TRIAL_KINDS}
     for item in results:
         outcomes.setdefault(str(item.get("kind")), []).append(item.get("outcome"))
-    completed_write = [item for item in writes if item.get("outcome") != "trigger_only_no_release_event"]
+    # A write with no launched shot has no heading to assess. Keep it visible
+    # in the counts without turning unanimous launched-write evidence into "mixed".
+    no_launch_evidence = {"trigger_only_no_release_event", "released_no_motion"}
+    completed_write = [item for item in writes if item.get("outcome") not in no_launch_evidence]
     if not results:
         verdict = "no_trials_captured"
     elif not completed_write:
@@ -483,6 +487,7 @@ def overall_verdict(results: list[dict[str, Any]]) -> dict[str, Any]:
         "controlsCaptured": len(controls),
         "writeTrialsTriggered": len(writes),
         "writeTrialsCompleted": len(completed_write),
+        "writesWithoutLaunchEvidence": len(writes) - len(completed_write),
         "outcomesByKind": outcomes,
         "trialMatrixCaptured": {kind: False for kind in TRIAL_KINDS},
     }
