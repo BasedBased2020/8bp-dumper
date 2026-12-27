@@ -308,12 +308,17 @@ def analyze_trial(trial: dict[str, Any], trace: dict[int, dict[str, Any]]) -> di
                 first_bad = (offset, sample_no, sample)
                 break
         held_at_release = abs(signed_delta_rad(requested, normalize_rad(interval[-1]["guide"]))) <= READBACK_MATCH_RAD
+        held_suffix = 0
+        for sample in reversed(interval):
+            if abs(signed_delta_rad(requested, normalize_rad(sample["guide"]))) > READBACK_MATCH_RAD:
+                break
+            held_suffix += 1
         result.update({
             "readbackHeldAtRelease": held_at_release,
             "aimAtReleaseRawRad": interval[-1]["guide"],
             "aimAtReleaseNormalizedRad": normalize_rad(interval[-1]["guide"]),
             "readbackMatchedEveryPullSample": first_bad is None,
-            "traceHeldSamples": len(interval) if held_at_release else None,
+            "traceConsecutiveHeldSamplesAtRelease": held_suffix,
         })
         if first_bad is not None:
             bad_offset, bad_sample_no, bad_sample = first_bad
