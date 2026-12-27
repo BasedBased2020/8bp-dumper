@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build the v6 probe and aim-control overlay as an arm64 iOS dylib.
+# Build the v7 probe and automatic aim overlay as an arm64 iOS dylib.
 # Needs macOS + Xcode command-line tools. No Theos required.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -15,7 +15,7 @@ xcrun --sdk iphoneos clang++ \
   -isysroot "$SDK" \
   -dynamiclib \
   Probe.mm \
-  AimControlOverlay.mm \
+  AimSolveOverlay.mm \
   -framework Foundation \
   -framework UIKit \
   -install_name @executable_path/Frameworks/EightBallOffsetDump.dylib \

@@ -3,8 +3,9 @@
 // Samples the mapped game objects on the main run loop while the game is
 // running, buffers fixed-size records in a lock-free SPSC ring, and drains
 // them to Documents/8bp_probe as a binary trace. The v4 trace format and all
-// observation code are unchanged in v6. AimControlOverlay.mm adds the single,
-// opt-in guideAimAngle write with a selectable offset and its JSONL evidence log.
+// observation code are unchanged in v7. AimSolveOverlay.mm computes a direct-pot
+// heading from live table geometry and adds the single, opt-in guideAimAngle
+// write with its JSONL evidence log. Invalid geometry writes nothing.
 
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
@@ -28,12 +29,12 @@ static_assert(sizeof(ProbeFileHeader) == 72, "trace header layout changed");
 static_assert(sizeof(ProbeBall) == 160, "ball layout changed");
 static_assert(sizeof(ProbeRecord) == 3944, "trace record layout changed");
 
-// v6 aim control, implemented in AimControlOverlay.mm. The probe calls
+// v7 automatic aim, implemented in AimSolveOverlay.mm. The probe calls
 // these only on its main-thread sample timer.
-void EightBallV6Configure(NSString *directory, NSString *stamp, uint64_t sessionId);
-void EightBallV6InstallOverlay(void);
-void EightBallV6ProcessRecord(ProbeRecord &rec);
-NSString *EightBallV6EventFileName(void);
+void EightBallV7Configure(NSString *directory, NSString *stamp, uint64_t sessionId);
+void EightBallV7InstallOverlay(void);
+void EightBallV7ProcessRecord(ProbeRecord &rec);
+NSString *EightBallV7EventFileName(void);
 
 // ---------------------------------------------------------------------------
 // Layout constants, all relative to the owning object. Provenance is in
@@ -371,7 +372,7 @@ static void ProduceSample(void) {
         }
     }
 
-    EightBallV6ProcessRecord(rec);
+    EightBallV7ProcessRecord(rec);
 
     uint64_t head = gHead.load(std::memory_order_relaxed);
     if (head - gTail.load(std::memory_order_acquire) >= kProbeRingCapacity) {
@@ -528,8 +529,8 @@ static void WriteSessionInfo(void) {
     NSISO8601DateFormatter *formatter = [[NSISO8601DateFormatter alloc] init];
     NSString *started = [formatter stringFromDate:[NSDate date]];
     NSDictionary *info = @{
-        @"product": @"EightBallDynamicProbe-v6-AimControl",
-        @"probeVersion": @"6.0.0",
+        @"product": @"EightBallDynamicProbe-v7-AutoAim",
+        @"probeVersion": @"7.0.0",
         @"formatVersion": @(kProbeFormatVersion),
         @"headerBytes": @(sizeof(ProbeFileHeader)),
         @"recordBytes": @(sizeof(ProbeRecord)),
@@ -537,11 +538,11 @@ static void WriteSessionInfo(void) {
         @"sessionIdHex": [NSString stringWithFormat:@"%016llx", (unsigned long long)gSessionId],
         @"startedUTC": started ?: @"",
         @"tracePrefix": [@"8bp_trace_" stringByAppendingString:gSessionStamp ?: @""],
-        @"eventLog": EightBallV6EventFileName(),
-        @"controlMode": @"configurable-offset-one-shot-aim-control",
+        @"eventLog": EightBallV7EventFileName(),
+        @"controlMode": @"automatic-direct-pot-aim-calculation",
         @"writeTarget": @"VisualGuide.guideAimAngle (guideAddress+0x28)",
         @"defaultAllWritesDisabled": @YES,
-        @"send": @"Send the .bin trace files, session.json, and the matching 8bp_v6_events_*.jsonl.",
+        @"send": @"Send the .bin trace files, session.json, and the matching 8bp_v7_events_*.jsonl.",
     };
     NSError *error = nil;
     NSData *json = [NSJSONSerialization dataWithJSONObject:info options:NSJSONWritingPrettyPrinted error:&error];
@@ -577,7 +578,7 @@ static void WriteSessionInfo(void) {
         NSLog(@"[8bp-probe] no output directory; probe not started");
         return;
     }
-    EightBallV6Configure(gProbeDirectory, gSessionStamp, gSessionId);
+    EightBallV7Configure(gProbeDirectory, gSessionStamp, gSessionId);
     WriteSessionInfo();
 
     gWriterQueue = dispatch_queue_create("com.eightball.probe.writer", DISPATCH_QUEUE_SERIAL);
@@ -605,7 +606,7 @@ static void WriteSessionInfo(void) {
                                              selector:@selector(flushNow)
                                                  name:UIApplicationWillTerminateNotification
                                                object:nil];
-    EightBallV6InstallOverlay();
+    EightBallV7InstallOverlay();
     NSLog(@"[8bp-probe] started session %016llx -> %@/%@, %.0f Hz",
           (unsigned long long)gSessionId, gProbeDirectory, gSessionStamp, 1.0 / self.sampleTimer.timeInterval);
 }
