@@ -17,7 +17,7 @@ xcrun --sdk iphoneos clang++ \
   OffsetDump.mm \
   -framework Foundation \
   -framework UIKit \
-  -install_name @executable_path/EightBallOffsetDump.dylib \
+  -install_name @executable_path/Frameworks/EightBallOffsetDump.dylib \
   -o EightBallOffsetDump.dylib
 
 # Ad-hoc signature lets the linker output be handled by a signing tool later.
