@@ -252,7 +252,7 @@ static NSString *LiveDump(void) {
 
     if (table) {
         uintptr_t arrayPtr = ReadWord(table, TABLE_BALLS);
-        uintptr_t ballClass = (uintptr_t)objc_getClass("Ball");
+        Class ballClass = objc_getClass("Ball");
         [out appendFormat:@"Table.mBalls (NSArray)      = %p  (+0x%lx)\n", (void *)arrayPtr, (unsigned long)TABLE_BALLS];
         [out appendFormat:@"Table.mBallsPotted          = %p  (+0x%lx)\n", (void *)ReadWord(table, TABLE_BALLS_POTTED), (unsigned long)TABLE_BALLS_POTTED];
         if (arrayPtr) {
@@ -264,7 +264,7 @@ static NSString *LiveDump(void) {
                 for (NSUInteger i = 0; i < limit; i++) {
                     id ball = [balls objectAtIndex:i];
                     if (!ball) continue;
-                    if (ballClass && ![ball isKindOfClass:(Class)ballClass]) {
+                    if (ballClass && ![ball isKindOfClass:ballClass]) {
                         [out appendFormat:@"  ball[%lu] is %s (not Ball) - skipped\n", (unsigned long)i, object_getClassName(ball)];
                         continue;
                     }
