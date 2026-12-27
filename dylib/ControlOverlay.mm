@@ -83,6 +83,12 @@ static NSString *gV5Directory = nil;
 static NSString *gV5EventFileName = nil;
 static NSString *gV5EventPath = nil;
 
+// Same userspace-pointer sanity gate as the sampler in Probe.mm. The helper
+// there is translation-unit local, so the experiment carries its own copy.
+static inline bool V5IsPlausibleDataPointer(uintptr_t value) {
+    return value >= 0x100000000ULL && value < 0x0001000000000000ULL && (value & 7u) == 0;
+}
+
 static void V5WriteEvent(NSDictionary *event) {
     if (gV5EventFd < 0) return;
     NSError *error = nil;
@@ -315,7 +321,7 @@ static int gV5InstallAttempts = 0;
     if (rec.game.gameMode != 7.0) return NO;
     if (rec.playerAddress == 0 || rec.lastPlayerAddress != rec.playerAddress) return NO;
     if (rec.game.hasEnteredPlayerTurn == 0.0) return NO;
-    if (!IsPlausibleDataPointer(rec.cueAddress) || !IsPlausibleDataPointer(rec.guideAddress)) return NO;
+    if (!V5IsPlausibleDataPointer(rec.cueAddress) || !V5IsPlausibleDataPointer(rec.guideAddress)) return NO;
     return YES;
 }
 
