@@ -1,9 +1,10 @@
-// Dynamic read-only probe for 8 Ball Pool iOS 56.36.1 (arm64).
+// Dynamic probe for 8 Ball Pool iOS 56.36.1 (arm64).
 //
 // Samples the mapped game objects on the main run loop while the game is
 // running, buffers fixed-size records in a lock-free SPSC ring, and drains
-// them to Documents/8bp_probe as a binary trace. Nothing in the game is
-// written; this build exists to observe which fields track real shots.
+// them to Documents/8bp_probe as a binary trace. The v4 trace format and all
+// observation code are unchanged in v5. ControlOverlay.mm adds the single,
+// opt-in guideAimAngle write experiment and its JSONL evidence log.
 
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
@@ -13,6 +14,7 @@
 
 #include "ProbeLayout.h"
 
+#include <cmath>
 #include <algorithm>
 #include <atomic>
 #include <errno.h>
@@ -25,6 +27,13 @@
 static_assert(sizeof(ProbeFileHeader) == 72, "trace header layout changed");
 static_assert(sizeof(ProbeBall) == 160, "ball layout changed");
 static_assert(sizeof(ProbeRecord) == 3944, "trace record layout changed");
+
+// v5 control experiment, implemented in ControlOverlay.mm. The probe calls
+// these only on its main-thread sample timer.
+void EightBallV5Configure(NSString *directory, NSString *stamp, uint64_t sessionId);
+void EightBallV5InstallOverlay(void);
+void EightBallV5ProcessRecord(ProbeRecord &rec);
+NSString *EightBallV5EventFileName(void);
 
 // ---------------------------------------------------------------------------
 // Layout constants, all relative to the owning object. Provenance is in
@@ -362,6 +371,8 @@ static void ProduceSample(void) {
         }
     }
 
+    EightBallV5ProcessRecord(rec);
+
     uint64_t head = gHead.load(std::memory_order_relaxed);
     if (head - gTail.load(std::memory_order_acquire) >= kProbeRingCapacity) {
         gDropped.fetch_add(1, std::memory_order_relaxed);
@@ -517,7 +528,8 @@ static void WriteSessionInfo(void) {
     NSISO8601DateFormatter *formatter = [[NSISO8601DateFormatter alloc] init];
     NSString *started = [formatter stringFromDate:[NSDate date]];
     NSDictionary *info = @{
-        @"product": @"EightBallDynamicProbe-v4",
+        @"product": @"EightBallDynamicProbe-v5-AimWriteTest",
+        @"probeVersion": @"5.0.0",
         @"formatVersion": @(kProbeFormatVersion),
         @"headerBytes": @(sizeof(ProbeFileHeader)),
         @"recordBytes": @(sizeof(ProbeRecord)),
@@ -525,7 +537,11 @@ static void WriteSessionInfo(void) {
         @"sessionIdHex": [NSString stringWithFormat:@"%016llx", (unsigned long long)gSessionId],
         @"startedUTC": started ?: @"",
         @"tracePrefix": [@"8bp_trace_" stringByAppendingString:gSessionStamp ?: @""],
-        @"send": @"Send the .bin trace files in this folder.",
+        @"eventLog": EightBallV5EventFileName(),
+        @"controlMode": @"single-write-aim-angle-test",
+        @"writeTarget": @"VisualGuide.guideAimAngle (guideAddress+0x28)",
+        @"defaultAllWritesDisabled": @YES,
+        @"send": @"Send the .bin trace files, session.json, and the matching 8bp_v5_events_*.jsonl.",
     };
     NSError *error = nil;
     NSData *json = [NSJSONSerialization dataWithJSONObject:info options:NSJSONWritingPrettyPrinted error:&error];
@@ -561,6 +577,7 @@ static void WriteSessionInfo(void) {
         NSLog(@"[8bp-probe] no output directory; probe not started");
         return;
     }
+    EightBallV5Configure(gProbeDirectory, gSessionStamp, gSessionId);
     WriteSessionInfo();
 
     gWriterQueue = dispatch_queue_create("com.eightball.probe.writer", DISPATCH_QUEUE_SERIAL);
@@ -588,6 +605,7 @@ static void WriteSessionInfo(void) {
                                              selector:@selector(flushNow)
                                                  name:UIApplicationWillTerminateNotification
                                                object:nil];
+    EightBallV5InstallOverlay();
     NSLog(@"[8bp-probe] started session %016llx -> %@/%@, %.0f Hz",
           (unsigned long long)gSessionId, gProbeDirectory, gSessionStamp, 1.0 / self.sampleTimer.timeInterval);
 }

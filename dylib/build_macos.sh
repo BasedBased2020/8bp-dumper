@@ -15,6 +15,7 @@ xcrun --sdk iphoneos clang++ \
   -isysroot "$SDK" \
   -dynamiclib \
   Probe.mm \
+  ControlOverlay.mm \
   -framework Foundation \
   -framework UIKit \
   -install_name @executable_path/Frameworks/EightBallOffsetDump.dylib \
