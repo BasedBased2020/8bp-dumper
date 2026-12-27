@@ -529,8 +529,8 @@ static void WriteSessionInfo(void) {
     NSISO8601DateFormatter *formatter = [[NSISO8601DateFormatter alloc] init];
     NSString *started = [formatter stringFromDate:[NSDate date]];
     NSDictionary *info = @{
-        @"product": @"EightBallDynamicProbe-v8-PowerAim",
-        @"probeVersion": @"8.0.0",
+        @"product": @"EightBallDynamicProbe-v8.0.1-PowerAim",
+        @"probeVersion": @"8.0.1",
         @"formatVersion": @(kProbeFormatVersion),
         @"headerBytes": @(sizeof(ProbeFileHeader)),
         @"recordBytes": @(sizeof(ProbeRecord)),

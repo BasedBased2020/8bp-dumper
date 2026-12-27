@@ -457,7 +457,7 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
 
 - (void)logSessionConfiguration {
     NSMutableDictionary *event = V7Event(@"session_configured");
-    event[@"probeVersion"] = @"8.0.0";
+    event[@"probeVersion"] = @"8.0.1";
     event[@"eventSchema"] = @5;
     event[@"traceMagic"] = @"8BPTRC04";
     event[@"traceFormatVersion"] = @(kProbeFormatVersion);
@@ -514,6 +514,7 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
     event[@"powerTargetsObservedInV6"] = @[@"0.3403", @"1.0"];
     event[@"powerCommitPolicy"] = @"single_store_only_after_identical_hold_then_read_only_tracking";
     event[@"powerLaunchMetric"] = @"hypot(cueBall.velocityX, cueBall.velocityY) first sampled speed above launchSpeedThreshold";
+    event[@"panelLayout"] = @"v8_0_1_fixed_width_pinned_header_and_status_scrolling_controls";
     event[@"directory"] = gV7Directory ?: @"";
     V7WriteEvent(event);
 }
@@ -1719,12 +1720,28 @@ static UIColor *V7Color(uint32_t rgb, CGFloat alpha) {
     self.panelView = panel;
     [self.view addSubview:panel];
 
+    // The full v7+v8 form is taller than a landscape phone. Keep the header
+    // and live status pinned, and scroll only the controls between them so
+    // PWR COMMITTED / PWR OVERWRITTEN is always visible during a pull.
+    UIStackView *rootStack = [[UIStackView alloc] init];
+    rootStack.translatesAutoresizingMaskIntoConstraints = NO;
+    rootStack.axis = UILayoutConstraintAxisVertical;
+    rootStack.alignment = UIStackViewAlignmentFill;
+    rootStack.spacing = 7.0;
+    [panel addSubview:rootStack];
+
+    UIScrollView *controlsScroll = [[UIScrollView alloc] init];
+    controlsScroll.translatesAutoresizingMaskIntoConstraints = NO;
+    controlsScroll.alwaysBounceVertical = YES;
+    controlsScroll.showsVerticalScrollIndicator = YES;
+    controlsScroll.backgroundColor = UIColor.clearColor;
+
     UIStackView *stack = [[UIStackView alloc] init];
     stack.translatesAutoresizingMaskIntoConstraints = NO;
     stack.axis = UILayoutConstraintAxisVertical;
     stack.alignment = UIStackViewAlignmentFill;
     stack.spacing = 7.0;
-    [panel addSubview:stack];
+    [controlsScroll addSubview:stack];
 
     UIFont *headerFont = [UIFont systemFontOfSize:15 weight:UIFontWeightHeavy];
     UIFont *versionFont = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightMedium];
@@ -1738,7 +1755,7 @@ static UIColor *V7Color(uint32_t rgb, CGFloat alpha) {
     headerRow.spacing = 8.0;
     UILabel *title = [self labelWithText:@"8BP POWER + AIM" font:headerFont color:primaryText];
     [title setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
-    UILabel *version = [self labelWithText:@"v8.0.0" font:versionFont color:accent];
+    UILabel *version = [self labelWithText:@"v8.0.1" font:versionFont color:accent];
     [version setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
     UIButton *close = [UIButton buttonWithType:UIButtonTypeSystem];
     close.translatesAutoresizingMaskIntoConstraints = NO;
@@ -1752,13 +1769,14 @@ static UIColor *V7Color(uint32_t rgb, CGFloat alpha) {
     [headerRow addArrangedSubview:title];
     [headerRow addArrangedSubview:version];
     [headerRow addArrangedSubview:close];
-    [stack addArrangedSubview:headerRow];
+    [rootStack addArrangedSubview:headerRow];
 
     UIView *divider = [[UIView alloc] init];
     divider.translatesAutoresizingMaskIntoConstraints = NO;
     divider.backgroundColor = V7Color(0x94a7b5, 0.16);
     [divider.heightAnchor constraintEqualToConstant:1.0].active = YES;
-    [stack addArrangedSubview:divider];
+    [rootStack addArrangedSubview:divider];
+    [rootStack addArrangedSubview:controlsScroll];
 
     UIStackView *masterRow = [[UIStackView alloc] init];
     masterRow.axis = UILayoutConstraintAxisHorizontal;
@@ -1819,12 +1837,27 @@ static UIColor *V7Color(uint32_t rgb, CGFloat alpha) {
     [powerRow addArrangedSubview:self.powerUpButton];
     [stack addArrangedSubview:powerRow];
 
-    UILabel *powerHint = [self labelWithText:@"R2: choose %, Arm, pull down, then HOLD STILL about 0.1 s until COMMITTED. Release to shoot. Exactly one write; if the game changes it, trace says NOT HELD and no correction is sent. Control writes neither aim nor power."
+    UILabel *powerHint = [self labelWithText:@"R2: choose power, Arm, pull down, and HOLD STILL until status says PWR COMMITTED. Release to shoot. One write only; no corrections. Control logs natural pulls without writing."
                                        font:smallFont
                                       color:secondaryText];
     powerHint.numberOfLines = 0;
     powerHint.lineBreakMode = NSLineBreakByWordWrapping;
     [stack addArrangedSubview:powerHint];
+
+    UIStackView *dryRunRow = [[UIStackView alloc] init];
+    dryRunRow.axis = UILayoutConstraintAxisHorizontal;
+    dryRunRow.alignment = UIStackViewAlignmentCenter;
+    UILabel *dryRunLabel = [self labelWithText:@"Control shot (no write)" font:rowFont color:primaryText];
+    [dryRunLabel setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
+    UISwitch *dryRun = [[UISwitch alloc] init];
+    dryRun.onTintColor = accent;
+    dryRun.accessibilityLabel = @"Control shot, no write";
+    dryRun.accessibilityIdentifier = @"v7.dryRun";
+    [dryRun addTarget:self action:@selector(dryRunChanged:) forControlEvents:UIControlEventValueChanged];
+    self.dryRunSwitch = dryRun;
+    [dryRunRow addArrangedSubview:dryRunLabel];
+    [dryRunRow addArrangedSubview:dryRun];
+    [stack addArrangedSubview:dryRunRow];
 
     UILabel *section = [self labelWithText:@"AUTOMATIC DIRECT POT" font:sectionFont color:accent];
     [stack addArrangedSubview:section];
@@ -1896,21 +1929,6 @@ static UIColor *V7Color(uint32_t rgb, CGFloat alpha) {
     [pocketRow addArrangedSubview:self.pocketNextButton];
     [stack addArrangedSubview:pocketRow];
 
-    UIStackView *dryRunRow = [[UIStackView alloc] init];
-    dryRunRow.axis = UILayoutConstraintAxisHorizontal;
-    dryRunRow.alignment = UIStackViewAlignmentCenter;
-    UILabel *dryRunLabel = [self labelWithText:@"Control shot (no write)" font:rowFont color:primaryText];
-    [dryRunLabel setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
-    UISwitch *dryRun = [[UISwitch alloc] init];
-    dryRun.onTintColor = accent;
-    dryRun.accessibilityLabel = @"Control shot, no write";
-    dryRun.accessibilityIdentifier = @"v7.dryRun";
-    [dryRun addTarget:self action:@selector(dryRunChanged:) forControlEvents:UIControlEventValueChanged];
-    self.dryRunSwitch = dryRun;
-    [dryRunRow addArrangedSubview:dryRunLabel];
-    [dryRunRow addArrangedSubview:dryRun];
-    [stack addArrangedSubview:dryRunRow];
-
     UILabel *hint = [self labelWithText:@"Aim (v7 behavior kept): pick ball and pocket, enable its Arm, then pull. One guide-angle write for an unobstructed direct pot. Aim and power cannot be armed together. Mode 5 or 7, your turn."
                                    font:smallFont
                                   color:secondaryText];
@@ -1922,7 +1940,7 @@ static UIColor *V7Color(uint32_t rgb, CGFloat alpha) {
     statusBox.translatesAutoresizingMaskIntoConstraints = NO;
     statusBox.backgroundColor = V7Color(0x111c28, 1.0);
     statusBox.layer.cornerRadius = 8.0;
-    [stack addArrangedSubview:statusBox];
+    [rootStack addArrangedSubview:statusBox];
     UILabel *status = [self labelWithText:@"OFF - all writes disabled"
                                      font:[UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightMedium]
                                     color:accent];
@@ -1939,17 +1957,28 @@ static UIColor *V7Color(uint32_t rgb, CGFloat alpha) {
     ]];
 
     NSLayoutConstraint *preferredWidth = [panel.widthAnchor constraintEqualToConstant:320.0];
-    preferredWidth.priority = UILayoutPriorityDefaultHigh;
+    preferredWidth.priority = 999.0;
+    NSLayoutConstraint *preferredControlsHeight = [controlsScroll.heightAnchor constraintEqualToConstant:250.0];
+    preferredControlsHeight.priority = UILayoutPriorityDefaultHigh;
     [NSLayoutConstraint activateConstraints:@[
         preferredWidth,
+        preferredControlsHeight,
+        [controlsScroll.heightAnchor constraintGreaterThanOrEqualToConstant:150.0],
+        [stack.leadingAnchor constraintEqualToAnchor:controlsScroll.contentLayoutGuide.leadingAnchor],
+        [stack.trailingAnchor constraintEqualToAnchor:controlsScroll.contentLayoutGuide.trailingAnchor],
+        [stack.topAnchor constraintEqualToAnchor:controlsScroll.contentLayoutGuide.topAnchor],
+        [stack.bottomAnchor constraintEqualToAnchor:controlsScroll.contentLayoutGuide.bottomAnchor],
+        [stack.widthAnchor constraintEqualToAnchor:controlsScroll.frameLayoutGuide.widthAnchor],
         [panel.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
         [panel.centerYAnchor constraintEqualToAnchor:self.view.centerYAnchor],
+        [panel.topAnchor constraintGreaterThanOrEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:8.0],
+        [panel.bottomAnchor constraintLessThanOrEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor constant:-8.0],
         [panel.leadingAnchor constraintGreaterThanOrEqualToAnchor:self.view.safeAreaLayoutGuide.leadingAnchor constant:16.0],
         [panel.trailingAnchor constraintLessThanOrEqualToAnchor:self.view.safeAreaLayoutGuide.trailingAnchor constant:-16.0],
-        [stack.leadingAnchor constraintEqualToAnchor:panel.leadingAnchor constant:16.0],
-        [stack.trailingAnchor constraintEqualToAnchor:panel.trailingAnchor constant:-16.0],
-        [stack.topAnchor constraintEqualToAnchor:panel.topAnchor constant:14.0],
-        [stack.bottomAnchor constraintEqualToAnchor:panel.bottomAnchor constant:-14.0],
+        [rootStack.leadingAnchor constraintEqualToAnchor:panel.leadingAnchor constant:14.0],
+        [rootStack.trailingAnchor constraintEqualToAnchor:panel.trailingAnchor constant:-14.0],
+        [rootStack.topAnchor constraintEqualToAnchor:panel.topAnchor constant:14.0],
+        [rootStack.bottomAnchor constraintEqualToAnchor:panel.bottomAnchor constant:-14.0],
     ]];
     [self refreshUI];
 }
