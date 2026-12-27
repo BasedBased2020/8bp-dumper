@@ -1,8 +1,8 @@
 # v7.0.1 — automatic direct-pot aim (R1 candidate)
 
-**Build status:** compiled for arm64 iOS in GitHub Actions, host-tested, and packaged unsigned. **v7.0.1 has not been installed or run on a device.** Its only change from v7.0.0 is selecting the pocket-vector offsets from the runtime table-properties class.
+**Build status:** compiled for arm64 iOS in GitHub Actions, host-tested, and packaged unsigned. **v7.0.1 has now been installed and exercised on a device in Control mode (no write).** It successfully read the live narrow-table geometry, calculated headings for ball 11 to Top Right and Bottom Right, and tracked three real cue launches. Every Control trial reported zero writes. **Automatic mode—the calculated-heading write and its resulting shot—is still unvalidated on a device.** The last device-confirmed heading write is v6.0.0.
 
-v7.0.0 **was installed and exercised on a device in Control mode**. The overlay, selectors, arm state, and first-power-edge trigger worked, but the game reported `TenByFiveNarrowTableProperties` at `Table + 0x3f8`. v7.0.0 required the regular class, so it refused calculation and made no write. The supplied logs are archived below. v7.0.1 supports both concrete layouts; its narrow-layout read, solver integration, and automatic write remain unverified on a device. The last device-confirmed heading write is still v6.0.0.
+The earlier v7.0.0 was also installed and exercised in Control mode. The overlay, selectors, arm state, and first-power-edge trigger worked, but the game reported `TenByFiveNarrowTableProperties` at `Table + 0x3f8`. v7.0.0 required the regular class, so it refused calculation and made no write. v7.0.1's only change is selecting pocket-vector offsets from that runtime class. Its Control logs are archived below; they establish the live read, solver results, and baseline launch tracking, not an automatic write.
 
 ## Delivered build
 
@@ -19,6 +19,7 @@ v7.0.0 **was installed and exercised on a device in Control mode**. The overlay,
 | Build verification record | [build_verification.json](../8bp_build/artifact_v7_0_1_narrow_layout/build_verification.json) |
 | CI logs | [ci_v7_0_1_logs.zip](../8bp_build/artifact_v7_0_1_narrow_layout/ci_v7_0_1_logs.zip); extracted [host-test output](../8bp_build/artifact_v7_0_1_narrow_layout/ci_logs/build/4_Host-test%20pure%20ghost-ball%20solver.txt) and [compile output](../8bp_build/artifact_v7_0_1_narrow_layout/ci_logs/build/5_Compile%20arm64%20iOS%20dylib%20%28v7%20automatic%20direct-pot%20aim%29.txt) |
 | Device evidence (v7.0.0) | [archived event logs](../8bp_build/artifact_v7_0_1_narrow_layout/device_v7_0_0_logs), [findings](../8bp_build/artifact_v7_0_1_narrow_layout/device_v7_0_0_findings.json) |
+| Device evidence (v7.0.1 Control) | [archived event log](../8bp_build/artifact_v7_0_1_narrow_layout/device_v7_0_1_control/8bp_v7_events_20261227_194223Z.jsonl), [session metadata](<../8bp_build/artifact_v7_0_1_narrow_layout/device_v7_0_1_control/session (7).json>), [findings](../8bp_build/artifact_v7_0_1_narrow_layout/device_v7_0_1_control/device_v7_0_1_control_findings.json) |
 
 The IPA is based on the validated v4 IPA (`cb5e87c2…16e947`). Only `Payload/pool.app/Frameworks/EightBallOffsetDump.dylib` was replaced: 3,541 of 3,542 entries are byte-identical with their ZIP metadata preserved; CRC test passed. The bundled loader is the same clean replacement already used by v6 (`94fe8ead…38940`). The IPA is **unsigned**; installing it requires the same separate re-sign/injection path as earlier builds. It is not a standalone App Store install.
 
@@ -75,16 +76,16 @@ Solver reasons: `invalid_table_geometry`, `invalid_ball_data`, `cue_not_on_table
 
 ## Runtime facts and remaining assumptions
 
-The first v7.0.0 device session establishes that `Table + 0x3f8` leads to a live object whose runtime class is **`TenByFiveNarrowTableProperties`** and that the observed game mode was `7`. The ivar metadata for both concrete classes gives:
+The v7.0.0 device session established that `Table + 0x3f8` leads to a live object whose runtime class is **`TenByFiveNarrowTableProperties`**. The v7.0.1 Control session then read that object successfully in game mode `7`. The ivar metadata and the observed v7.0.1 reads give:
 
-| Read | Assumed meaning |
+| Read | Observed / assumed meaning |
 |---|---|
 | `Table + 0x3f8` | pointer to a live table-properties object. v7.0.1 requires the runtime class name to be exactly `TenByFiveTableProperties` (regular) or `TenByFiveNarrowTableProperties` (narrow, **observed on device**). Other classes/subclasses are still rejected. |
-| regular properties `+0x38`, `+0x50` | `mPockets` and `mPocketAimPoints`, each a `std::vector<MCNumberPoint>` (24-byte vector; 16-byte x/y elements). v7.0.1 requires begin/end to be plausible aligned pointers, each span a positive multiple of 16 bytes, and exactly six points. |
-| narrow properties `+0x68`, `+0x80` | `mPockets` and `mPocketAimPoints` respectively, same vector checks. These offsets come from the 56.36.1 ivar metadata; **the narrow vectors themselves have not yet been read on a device**. |
-| `Table + 0x5d0` | regular-table `MCRect` bounds: `[origin.x, origin.y, width, height]`, four doubles. The overlay requires finite values with origin in ±1000, width 50…1000, height 25…1000 and derives `[minX,minY,maxX,maxY] = [b0,b1,b0+b2,b1+b3]`. |
+| regular properties `+0x38`, `+0x50` | `mPockets` and `mPocketAimPoints`, each a `std::vector<MCNumberPoint>` (24-byte vector; 16-byte x/y elements). v7.0.1 requires begin/end to be plausible aligned pointers, each span a positive multiple of 16 bytes, and exactly six points. These offsets are from metadata and have **not** been exercised on the observed narrow device table. |
+| narrow properties `+0x68`, `+0x80` | `mPockets` and `mPocketAimPoints` respectively, same vector checks. **Read successfully on device:** every triggered trial logged layout `TenByFiveNarrowTableProperties`, vector offsets `0x68` centres and `0x80` aim points, and six aim points. The logged centre span was `0x60` bytes (six 16-byte points); the aim-point span was also six points. |
+| `Table + 0x5d0` | `MCRect` bounds: `[origin.x, origin.y, width, height]`, four doubles. The overlay requires finite values with origin in ±1000, width 50…1000, height 25…1000 and derives `[minX,minY,maxX,maxY] = [b0,b1,b0+b2,b1+b3]`. The live narrow table returned `[-127, -63.5, 254, 127]`, which passed the gates and gave `[-127, 63.5] × [-63.5, 63.5]`. |
 
-The raw bounds doubles are logged as `geometry.tableBoundsRawD0`…`D3`; vector addresses/counts, selected offsets, and partial solver results are logged for diagnosis. The metadata fixes the narrow offsets, but it does not establish what the six narrow aim points contain or whether the live bounds values fit the assumed rectangle. v7.0.1 still fails closed on any mismatch. The next device run must check a Control calculation before treating automatic aim as operational. No v7.0.1 device evidence is claimed.
+The raw bounds doubles are logged as `geometry.tableBoundsRawD0`…`D3`; vector addresses/counts, selected offsets, and partial solver results are logged for diagnosis. The live read returned the Top Right aim point `(125.14314575050763, 61.643145750507614)` and Bottom Right aim point `(125.14314575050763, -61.643145750507614)`. These are the first live confirmations of the narrow offsets, six-point counts, bounds values, and solver integration. They do not by themselves prove a ball was potted or that a written heading makes the cue launch along the calculated line. v7.0.1 still fails closed on any mismatch. The automatic branch remains the next device test.
 
 ## Verification
 
@@ -118,9 +119,36 @@ observedGameMode: 7
 
 The three cancellations were `feature_disabled` (Master turned off while armed), not solver results. One automatic-mode arm appears in the log but was cancelled before any power pull, so **no automatic write was attempted or tested on device**. These logs prove real overlay operation, mode 7, the actual properties class, Control arming, and the first-power-edge fail-closed path. They do not contain a successful geometry read, calculation, release, or launch. The complete machine-readable summary is [device_v7_0_0_findings.json](../8bp_build/artifact_v7_0_1_narrow_layout/device_v7_0_0_findings.json).
 
+### Device observation of v7.0.1 in Control mode
+
+The supplied [event log](../8bp_build/artifact_v7_0_1_narrow_layout/device_v7_0_1_control/8bp_v7_events_20261227_194223Z.jsonl) and [session metadata](<../8bp_build/artifact_v7_0_1_narrow_layout/device_v7_0_1_control/session (7).json>) identify session `ff8f93ea53e821f7`, `probeVersion:"7.0.1"`, `eventSchema:4`. The file is copied verbatim; its SHA-256 is `ddecab885e83e71e7d3ea5f35ffe007637257e7b0570a501d2566195f693536d`. The parsed [findings](../8bp_build/artifact_v7_0_1_narrow_layout/device_v7_0_1_control/device_v7_0_1_control_findings.json) retain the raw calculation and launch values.
+
+The session logged one `mode_selected` with `kind:"control_no_write"`, five `trial_armed`, four `trial_triggered_control`, four `release_observed`, three `motion_observed`, one `trial_ended_no_launch`, and one `trial_cancelled`. There is **no write-trigger event**, every armed event has `writeIntent:false`, and every trigger, release, motion, timeout, and cancellation reports `writePerformed:false`, `writesIssued:0`.
+
+| Trial | Selected ball → pocket | Solver heading | Baseline / manual direction | Delta from baseline | Observed launch | Launch − manual baseline | Launch − solver heading |
+|---|---|---|---|---|---|---|---|
+| 1 | 11 → Top Right | 90.856989° | 31.633000° | +59.223989° | 31.634904° | +0.001904° | −59.222085° |
+| 2 | 11 → Top Right | 79.017068° | 91.830873° | −12.813805° | 91.833756° | +0.002882° | +12.816687° |
+| 3 | 11 → Bottom Right | 277.305012° | 12.404536° | −95.099525° | none: `powerAtRelease:0`, timeout | — | — |
+| 5 | 11 → Top Right | 80.769564° | 79.590130° | +1.179434° | 79.589068° | −0.001062° | −1.180496° |
+
+Trial 4 was armed then cancelled `feature_disabled` before power, so it produced no calculation or release.
+
+All four calculations logged `status:"ok"` in game mode 7 on runtime class `TenByFiveNarrowTableProperties`. For example, trial 5 sampled cue `(106.31134251792992, -23.82445314008737)` and target ball 11 `(114.288, 20.638)`, radius `3.800475`; computed ghost centre `(112.34283236557876, 13.29015924393431)` and launch direction `(0.1604055353806603, 0.9870511963516602)`; cut angle **5.597144°**; cue and object surface clearances **14.071713** and **22.601291**, with `cueBlockingBall:-1`, `objectBlockingBall:-1`. The diagnostic booleans `hasCueObstacle:true` / `hasObjectObstacle:true` mean a finite clearance was measured (with a finite-radius blocking-disk test), not that a ball blocks the path. The solver's `Ok` result plus positive clearances and no blocking ball establish the unobstructed path within this model.
+
+The three measured launch headings follow the **manual baseline** within **0.0029°**, not the computed heading. That is the intended Control behaviour: no guide value was written, and the cue obeyed the operator's aim. Trial 3's zero-power release produced no launch; the probe correctly timed out and reported zero writes. These observations confirm the live geometry read, successful solver integration, no-write branch, and launch tracking. They say nothing about whether a shot was potted and do not validate the automatic write branch.
+
 ## Next device test
 
-Use the [v7.0.1 IPA](../8bp_build/patched/8BallPool_56.36.1_DynamicProbeV7_0_1_AutoAim_UNSIGNED.ipa), not the archived v7.0.0 binary. Confirm the panel reads **v7.0.1** and the new event log begins with `session_configured.probeVersion:"7.0.1"`, `eventSchema:4`, and the two-entry `geometryLayouts` list. Repeat a **Control** trial on an easy clear pot. A successful read moves past `unexpected_table_properties_class`; inspect the `geometry` fields and `calculation.status`. Only after a successful Control calculation should an automatic shot be tried.
+The installed v7.0.1 build is already the right binary; no rebuild or reinstall is needed. Control validation is complete. The next test is **one automatic-mode shot** on an easy, clear direct pot:
+
+1. Wait until the table is idle after the prior shot. Leave **Master ON**.
+2. Turn **Control shot (no write) OFF**. The event log should record `mode_selected` with `kind:"auto_aim_write"` and `dryRun:false`.
+3. Select an easy object ball and its nearby pocket. If ball 11 is still available, another Top Right attempt is suitable; otherwise choose a new nearly straight shot. Do not use a bank, combination, or spin/power shot.
+4. Pre-aim roughly toward the shot so the game accepts the gesture. Turn **Arm one shot ON**. Pull the normal power control once and release, holding the aim steady during the pull. The first power edge writes the computed heading once; v7 does not supply power or release.
+5. Expect status either `DONE - launch error +X.XXX deg from calculated` (the guide read back at launch and the cue launched) or `DONE - readback NOT held; launch error +X.XXX deg`, or a fail-closed `NO WRITE - <reason>` if a gate rejects. No second automatic attempt should be made until the new log is reviewed.
+
+Send the newest `8bp_v7_events_*.jsonl` after that single shot. Relevant evidence is `trial_triggered_write` (`preWriteReadbackRad`, `postWriteReadbackRad`, `readbackMatchesRequested`, `writesIssued:1`), `release_observed.readbackMatchesRequested`, and `motion_observed.readbackMatchesRequestedAtLaunch`, `launchVsRequestedErrorDeg`, and `launchVsPredictedHeadingErrorDeg`. Potting the ball is the game outcome; the first technical question is whether the one write sticks and the launch follows the requested heading.
 
 ## Rebuild and repackage
 
@@ -142,7 +170,7 @@ python 8bp_build\package_v5_aim_test.py `
   --manifest 8bp_build\artifact_v7_0_1_narrow_layout\package_manifest.json `
   --product "8BallPool 56.36.1 DynamicProbeV7.0.1 AutoAim R1" --probe-version 7.0.1 `
   --change "Runtime-class-selected mPockets and mPocketAimPoints offsets for regular and narrow table properties." `
-  --device-run "v7.0.0 overlay and fail-closed class gate exercised on device; v7.0.1 not run on device"
+  --device-run "v7.0.1 Control no-write validated on device; automatic aim not yet tested"
 ```
 
-Implementation files: `dylib/AimGeometry.h` (pure C++ solver), `dylib/AimSolveOverlay.mm` (live read with runtime-class dispatch, state machine, one write, UI, event schema), `dylib/tests/aim_geometry_test.cpp`, `dylib/Probe.mm` (v7 wiring and session identity), `dylib/build_macos.sh`, and `.github/workflows/build-dylib.yml`. The v6 overlay source is retained untouched as historical baseline; v7 does not compile it. Only v7.0.0 has run on a device, in Control mode up to the class gate; v7.0.1 has not been installed or run on a device.
+Implementation files: `dylib/AimGeometry.h` (pure C++ solver), `dylib/AimSolveOverlay.mm` (live read with runtime-class dispatch, state machine, one write, UI, event schema), `dylib/tests/aim_geometry_test.cpp`, `dylib/Probe.mm` (v7 wiring and session identity), `dylib/build_macos.sh`, and `.github/workflows/build-dylib.yml`. The v6 overlay source is retained untouched as historical baseline; v7 does not compile it. v7.0.0 ran in Control mode up to the class gate. v7.0.1 ran in Control mode through live geometry, solver integration, and launch tracking with zero writes. The v7 automatic write branch has never been exercised on a device.
