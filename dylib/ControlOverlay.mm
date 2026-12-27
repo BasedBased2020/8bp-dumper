@@ -44,6 +44,14 @@ static double V5NormalizeRad(double angle) {
     return wrapped;
 }
 
+// Mode 7 was the play mode in the earlier v4 captures. The first v5 device
+// session stayed in mode 5 through every active online turn and shot, so the
+// experiment accepts both observed play modes and still rejects menus,
+// matchmaking and other states. Traces also observed -1 and 12 in that session.
+static bool V5IsAcceptedPlayMode(double gameMode) {
+    return gameMode == 5.0 || gameMode == 7.0;
+}
+
 static double V5SignedAngleDelta(double from, double to) {
     return atan2(sin(to - from), cos(to - from));
 }
@@ -184,7 +192,7 @@ static int gV5InstallAttempts = 0;
 
 - (void)logSessionConfiguration {
     NSMutableDictionary *event = V5Event(@"session_configured");
-    event[@"probeVersion"] = @"5.0.0";
+    event[@"probeVersion"] = @"5.0.1";
     event[@"eventSchema"] = @1;
     event[@"traceMagic"] = @"8BPTRC04";
     event[@"traceFormatVersion"] = @(kProbeFormatVersion);
@@ -192,7 +200,7 @@ static int gV5InstallAttempts = 0;
     event[@"mode"] = @"aim_write_single_step";
     event[@"targetField"] = @"VisualGuide.guideAimAngle";
     event[@"targetFieldOffset"] = @"0x28";
-    event[@"allowedGameMode"] = @7;
+    event[@"allowedGameModes"] = @[@5, @7];
     event[@"requiresLocalPlayerAndTurnEntry"] = @YES;
     event[@"requiresPowerModeRisingEdge"] = @YES;
     event[@"maxWritesPerTrial"] = @1;
@@ -318,7 +326,7 @@ static int gV5InstallAttempts = 0;
 }
 
 - (BOOL)isEligibleForWrite:(const ProbeRecord &)rec {
-    if (rec.game.gameMode != 7.0) return NO;
+    if (!V5IsAcceptedPlayMode(rec.game.gameMode)) return NO;
     if (rec.playerAddress == 0 || rec.lastPlayerAddress != rec.playerAddress) return NO;
     if (rec.game.hasEnteredPlayerTurn == 0.0) return NO;
     if (!V5IsPlausibleDataPointer(rec.cueAddress) || !V5IsPlausibleDataPointer(rec.guideAddress)) return NO;

@@ -529,7 +529,7 @@ static void WriteSessionInfo(void) {
     NSString *started = [formatter stringFromDate:[NSDate date]];
     NSDictionary *info = @{
         @"product": @"EightBallDynamicProbe-v5-AimWriteTest",
-        @"probeVersion": @"5.0.0",
+        @"probeVersion": @"5.0.1",
         @"formatVersion": @(kProbeFormatVersion),
         @"headerBytes": @(sizeof(ProbeFileHeader)),
         @"recordBytes": @(sizeof(ProbeRecord)),

@@ -91,6 +91,23 @@ def trial_windows(events: list[dict[str, Any]]) -> list[tuple[int, int, int]]:
             for index, (wanted_id, start, end) in enumerate(windows):
                 if wanted_id == trial_id:
                     windows[index] = (wanted_id, start, max(end, release))
+    triggered_ids = {trial_id for trial_id, _, _ in windows}
+    for index, event in enumerate(events):
+        if event.get("event") != "trial_armed" or int(event["trialId"]) in triggered_ids:
+            continue
+        trial_id = int(event["trialId"])
+        start = int(event["sampleNo"])
+        end = (1 << 63) - 1
+        for later in events[index + 1:]:
+            later_name = later.get("event")
+            if later_name == "trial_armed" or (
+                later_name in ("trial_cancelled", "trial_aborted")
+                and int(later.get("trialId", -1)) == trial_id
+            ):
+                # Cancellation is written at the last sample before the switch flips.
+                end = int(later["sampleNo"])
+                break
+        windows.append((trial_id, start, end))
     return windows
 
 
@@ -167,6 +184,7 @@ def read_trace(
                         "lastPlayer": int(record.lastPlayerAddress),
                         "entered": bool(record.game.hasEnteredPlayerTurn != 0.0),
                         "guideAddress": int(record.guideAddress),
+                        "cueAddress": int(record.cueAddress),
                         "cue": cue,
                     }
         files.append({
@@ -227,7 +245,66 @@ def build_trials(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [trials[key] for key in sorted(trials)]
 
 
-def analyze_trial(trial: dict[str, Any], trace: dict[int, dict[str, Any]]) -> dict[str, Any]:
+def plausible_data_pointer(value: int) -> bool:
+    return 0x100000000 <= value < 0x0001000000000000 and (value & 7) == 0
+
+
+def diagnose_armed_window(
+    trial: dict[str, Any], trace: dict[int, dict[str, Any]], allowed_modes: Iterable[int]
+) -> dict[str, Any]:
+    """Explain why an armed trial produced no trigger using the sampled records."""
+    start = int(trial["armed"]["sampleNo"])
+    samples: list[dict[str, Any]] = []
+    expected = start
+    for sample_no in sorted(trace):
+        if sample_no < expected:
+            continue
+        if sample_no != expected:
+            break
+        samples.append(trace[sample_no])
+        expected += 1
+    allowed = sorted(set(int(mode) for mode in allowed_modes))
+    modes: dict[str, int] = {}
+    for sample in samples:
+        key = str(sample["gameMode"])
+        modes[key] = modes.get(key, 0) + 1
+    edges: list[dict[str, Any]] = []
+    for index, (previous, current) in enumerate(zip(samples, samples[1:]), 1):
+        if not current["powerMode"] or previous["powerMode"]:
+            continue
+        game_mode_accepted = current["gameMode"] in allowed
+        local_player = current["player"] != 0 and current["lastPlayer"] == current["player"]
+        entered_turn = current["entered"]
+        cue_pointer = plausible_data_pointer(current["cueAddress"])
+        guide_pointer = plausible_data_pointer(current["guideAddress"])
+        edges.append({
+            "sampleNo": start + index,
+            "monoDeltaMs": (current["mono"] - samples[0]["mono"]) / 1e6,
+            "gameMode": current["gameMode"],
+            "gameModeAccepted": game_mode_accepted,
+            "localPlayerMatches": local_player,
+            "enteredPlayerTurn": entered_turn,
+            "cueAddressPlausible": cue_pointer,
+            "guideAddressPlausible": guide_pointer,
+            "allGatesPassed": game_mode_accepted and local_player and entered_turn and cue_pointer and guide_pointer,
+        })
+    return {
+        "armedSample": start,
+        "samplesObserved": len(samples),
+        "elapsedSeconds": (samples[-1]["mono"] - samples[0]["mono"]) / 1e9 if samples else None,
+        "allowedGameModesAtRuntime": allowed,
+        "observedGameModes": modes,
+        "gameModeAcceptedSamples": sum(sample["gameMode"] in allowed for sample in samples),
+        "powerModeActiveSamples": sum(sample["powerMode"] for sample in samples),
+        "powerRisingEdgesObserved": len(edges),
+        "risingEdgesPassingAllGates": sum(edge["allGatesPassed"] for edge in edges),
+        "risingEdges": edges,
+    }
+
+
+def analyze_trial(
+    trial: dict[str, Any], trace: dict[int, dict[str, Any]], allowed_modes: Iterable[int] = ()
+) -> dict[str, Any]:
     trigger = trial["trigger"]
     result: dict[str, Any] = {
         "trialId": trial["trialId"],
@@ -238,6 +315,7 @@ def analyze_trial(trial: dict[str, Any], trace: dict[int, dict[str, Any]]) -> di
     }
     if trigger is None:
         result["outcome"] = "cancelled_before_trigger" if trial["cancelled"] else "armed_not_triggered"
+        result["gateDiagnostics"] = diagnose_armed_window(trial, trace, allowed_modes)
         return result
     if trial.get("aborted") is not None:
         result["outcome"] = "aborted_invalid_angle"
@@ -425,7 +503,12 @@ def analyze(events_path: Path, trace_directory: Path | None = None) -> dict[str,
     trace_prefix = TRACE_PREFIX + events_path.name[len("8bp_v5_events_"):-len(".jsonl")] + "_"
     trace, integrity = read_trace(directory, trace_prefix, session_id, windows)
     trials = build_trials(events)
-    results = [analyze_trial(item, trace) for item in trials]
+    allowed_modes: list[int] = []
+    if isinstance(configured.get("allowedGameModes"), list):
+        allowed_modes = [int(mode) for mode in configured["allowedGameModes"]]
+    elif isinstance(configured.get("allowedGameMode"), (int, float)):
+        allowed_modes = [int(configured["allowedGameMode"])]
+    results = [analyze_trial(item, trace, allowed_modes) for item in trials]
     all_write_events = [item for item in events if item.get("event") == "trial_triggered_write"]
     verdict = overall_verdict(results)
     for kind in TRIAL_KINDS:
@@ -467,6 +550,14 @@ def print_summary(report: dict[str, Any]) -> None:
             line += f" | held at release: {item.get('readbackHeldAtRelease')}"
         elif item.get("launchHeadingDeg") is not None:
             line += f" | heading {item['launchHeadingDeg']:+.4f} deg"
+        elif "gateDiagnostics" in item:
+            gates = item["gateDiagnostics"]
+            line += (
+                f" | modes {sorted(gates['observedGameModes'])}"
+                f" | rising pulls {gates['powerRisingEdgesObserved']}"
+                f" | accepted {gates['risingEdgesPassingAllGates']}"
+                f" | runtime allows {gates['allowedGameModesAtRuntime']}"
+            )
         print(line)
     matrix = report["verdict"]["trialMatrixCaptured"]
     print("matrix: " + "  ".join(f"{kind}={'yes' if matrix[kind] else 'no'}" for kind in TRIAL_KINDS))
