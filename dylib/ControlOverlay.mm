@@ -12,6 +12,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -99,7 +100,7 @@ static void V5WriteEvent(NSDictionary *event) {
         ssize_t written = write(gV5EventFd, bytes, remaining);
         if (written < 0 && errno == EINTR) continue;
         if (written <= 0) {
-            NSLog(@"[8bp-v5] event write failed: %s", strerror(errno));
+            NSLog(@"[8bp-v5] event write failed: %s", std::strerror(errno));
             return;
         }
         bytes += written;
@@ -670,9 +671,9 @@ static UIColor *V5Color(uint32_t rgb, CGFloat alpha) {
     self.iconButton = icon;
     [self.view addSubview:icon];
 
-    const UIColor *accent = V5Color(0x39d6cb, 1.0);
-    const UIColor *primaryText = V5Color(0xf2f6fa, 1.0);
-    const UIColor *secondaryText = V5Color(0x94a7b5, 1.0);
+    UIColor *accent = V5Color(0x39d6cb, 1.0);
+    UIColor *primaryText = V5Color(0xf2f6fa, 1.0);
+    UIColor *secondaryText = V5Color(0x94a7b5, 1.0);
 
     UIView *panel = [[UIView alloc] init];
     panel.translatesAutoresizingMaskIntoConstraints = NO;
@@ -696,11 +697,11 @@ static UIColor *V5Color(uint32_t rgb, CGFloat alpha) {
     stack.spacing = 10.0;
     [panel addSubview:stack];
 
-    const UIFont *headerFont = [UIFont systemFontOfSize:15 weight:UIFontWeightHeavy];
-    const UIFont *versionFont = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightMedium];
-    const UIFont *rowFont = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
-    const UIFont *sectionFont = [UIFont systemFontOfSize:10.5 weight:UIFontWeightBold];
-    const UIFont *smallFont = [UIFont systemFontOfSize:10.5 weight:UIFontWeightRegular];
+    UIFont *headerFont = [UIFont systemFontOfSize:15 weight:UIFontWeightHeavy];
+    UIFont *versionFont = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightMedium];
+    UIFont *rowFont = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+    UIFont *sectionFont = [UIFont systemFontOfSize:10.5 weight:UIFontWeightBold];
+    UIFont *smallFont = [UIFont systemFontOfSize:10.5 weight:UIFontWeightRegular];
 
     UIStackView *headerRow = [[UIStackView alloc] init];
     headerRow.axis = UILayoutConstraintAxisHorizontal;
@@ -1026,7 +1027,7 @@ void EightBallV5Configure(NSString *directory, NSString *stamp, uint64_t session
     gV5EventFd = open(gV5EventPath.fileSystemRepresentation,
                       O_WRONLY | O_CREAT | O_TRUNC | O_APPEND, 0644);
     if (gV5EventFd < 0) {
-        NSLog(@"[8bp-v5] event log open failed %@: %s", gV5EventPath, strerror(errno));
+        NSLog(@"[8bp-v5] event log open failed %@: %s", gV5EventPath, std::strerror(errno));
     }
     if (!gV5Experiment) gV5Experiment = [[EightBallV5Experiment alloc] init];
     gV5EventSeq = 0;
