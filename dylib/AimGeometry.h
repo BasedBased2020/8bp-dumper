@@ -1,7 +1,8 @@
 // Pure geometry for v7 automatic aim. No game addresses, no I/O, no side effects.
 //
 // Inputs use the table's right-handed physics coordinates and radians. The
-// object-ball target is pocketAimPoints[i] from TenByFiveTableProperties:
+// object-ball target is pocketAimPoints[i] from the live table properties
+// (TenByFiveTableProperties or TenByFiveNarrowTableProperties):
 // Table.isBallOverlappingAnyPocket: reads that same vector, and the confirmed
 // 56.36.1 trace's potted-ball positions cluster around those six points.
 #ifndef EIGHTBALL_AIM_GEOMETRY_H

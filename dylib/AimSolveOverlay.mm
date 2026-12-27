@@ -26,8 +26,19 @@ static const uint64_t kV7NoLaunchTimeoutNs = 1500ULL * 1000ULL * 1000ULL;
 static const CGFloat kV7IconSize = 48.0;
 static const uint64_t kV7TablePropertiesOffset = 0x3f8;
 static const uint64_t kV7TableBoundsOffset = 0x5d0;
-static const uint64_t kV7PropertiesPocketsOffset = 0x38;
-static const uint64_t kV7PropertiesAimPointsOffset = 0x50;
+
+// Both concrete classes own their pocket vectors at different offsets. The
+// runtime class of the object at Table+0x3f8 selects the layout; never probe
+// one class's offsets against the other. Values are the 56.36.1 ivar dump.
+struct V7TablePropertiesLayout {
+    const char *className;
+    uint64_t pocketsOffset;
+    uint64_t aimPointsOffset;
+};
+static const V7TablePropertiesLayout kV7TablePropertiesLayouts[] = {
+    {"TenByFiveTableProperties", 0x38, 0x50},
+    {"TenByFiveNarrowTableProperties", 0x68, 0x80},
+};
 
 typedef NS_ENUM(NSInteger, EightBallTrialPhase) {
     EightBallTrialPhaseIdle = 0,
@@ -191,7 +202,6 @@ static BOOL V7ReadTableGeometry(uint64_t tableAddress,
                                 eightball_aim_v7::TableInput &table,
                                 NSMutableDictionary *diag) {
     std::memset(&table, 0, sizeof(table));
-    diag[@"layout"] = @"TenByFiveTableProperties";
     diag[@"tableAddress"] = V7Hex(tableAddress);
     if (!V7IsPlausibleDataPointer((uintptr_t)tableAddress)) {
         diag[@"failure"] = @"invalid_table_pointer";
@@ -210,15 +220,27 @@ static BOOL V7ReadTableGeometry(uint64_t tableAddress,
     const char *rawClassName = propertiesClass ? class_getName(propertiesClass) : "unknown";
     NSString *className = [NSString stringWithUTF8String:rawClassName] ?: @"unknown";
     diag[@"tablePropertiesClassName"] = className;
-    if (![className isEqualToString:@"TenByFiveTableProperties"]) {
+    const V7TablePropertiesLayout *layout = NULL;
+    for (size_t i = 0; i < sizeof(kV7TablePropertiesLayouts) / sizeof(kV7TablePropertiesLayouts[0]); i++) {
+        if (rawClassName && std::strcmp(rawClassName, kV7TablePropertiesLayouts[i].className) == 0) {
+            layout = &kV7TablePropertiesLayouts[i];
+            break;
+        }
+    }
+    if (!layout) {
         diag[@"failure"] = @"unexpected_table_properties_class";
         return NO;
     }
+    diag[@"layout"] = [NSString stringWithUTF8String:layout->className];
+    diag[@"pocketCentersVectorOffset"] =
+        [NSString stringWithFormat:@"0x%llx", (unsigned long long)layout->pocketsOffset];
+    diag[@"objectAimPointsVectorOffset"] =
+        [NSString stringWithFormat:@"0x%llx", (unsigned long long)layout->aimPointsOffset];
 
     uint64_t aimBegin = 0;
     uint64_t aimEnd = 0;
-    if (!V7ReadMemoryU64(propertiesAddress + kV7PropertiesAimPointsOffset, &aimBegin) ||
-        !V7ReadMemoryU64(propertiesAddress + kV7PropertiesAimPointsOffset + 8, &aimEnd) ||
+    if (!V7ReadMemoryU64(propertiesAddress + layout->aimPointsOffset, &aimBegin) ||
+        !V7ReadMemoryU64(propertiesAddress + layout->aimPointsOffset + 8, &aimEnd) ||
         !V7IsPlausibleDataPointer((uintptr_t)aimBegin) ||
         !V7IsPlausibleDataPointer((uintptr_t)aimEnd)) {
         diag[@"failure"] = @"pocket_aim_points_pointer_invalid";
@@ -251,8 +273,8 @@ static BOOL V7ReadTableGeometry(uint64_t tableAddress,
 
     uint64_t centersBegin = 0;
     uint64_t centersEnd = 0;
-    if (!V7ReadMemoryU64(propertiesAddress + kV7PropertiesPocketsOffset, &centersBegin) ||
-        !V7ReadMemoryU64(propertiesAddress + kV7PropertiesPocketsOffset + 8, &centersEnd) ||
+    if (!V7ReadMemoryU64(propertiesAddress + layout->pocketsOffset, &centersBegin) ||
+        !V7ReadMemoryU64(propertiesAddress + layout->pocketsOffset + 8, &centersEnd) ||
         !V7IsPlausibleDataPointer((uintptr_t)centersBegin) ||
         !V7IsPlausibleDataPointer((uintptr_t)centersEnd)) {
         diag[@"failure"] = @"pocket_centers_pointer_invalid";
@@ -394,8 +416,8 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
 
 - (void)logSessionConfiguration {
     NSMutableDictionary *event = V7Event(@"session_configured");
-    event[@"probeVersion"] = @"7.0.0";
-    event[@"eventSchema"] = @3;
+    event[@"probeVersion"] = @"7.0.1";
+    event[@"eventSchema"] = @4;
     event[@"traceMagic"] = @"8BPTRC04";
     event[@"traceFormatVersion"] = @(kProbeFormatVersion);
     event[@"traceRecordBytes"] = @(sizeof(ProbeRecord));
@@ -415,11 +437,15 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
     event[@"defaultPocketIndex"] = @0;
     event[@"pocketNames"] = @[@"Bottom Left", @"Bottom Middle", @"Bottom Right",
                               @"Top Right", @"Top Middle", @"Top Left"];
-    event[@"objectTarget"] = @"TenByFiveTableProperties.mPocketAimPoints";
-    event[@"geometrySource"] = @"Table.mTableProperties then Properties.mPocketAimPoints / mPockets";
+    event[@"objectTarget"] = @"mPocketAimPoints (layout selected by runtime class)";
+    event[@"geometrySource"] = @"Table.mTableProperties; exact class selects mPockets and mPocketAimPoints vector offsets";
     event[@"tablePropertiesOffset"] = @"0x3f8";
-    event[@"objectAimPointsVectorOffset"] = @"0x50";
-    event[@"pocketCentersVectorOffset"] = @"0x38";
+    event[@"geometryLayouts"] = @[
+        @{@"className": @"TenByFiveTableProperties", @"pocketCentersVectorOffset": @"0x38",
+          @"objectAimPointsVectorOffset": @"0x50"},
+        @{@"className": @"TenByFiveNarrowTableProperties", @"pocketCentersVectorOffset": @"0x68",
+          @"objectAimPointsVectorOffset": @"0x80"},
+    ];
     event[@"tableBoundsOffset"] = @"0x5d0";
     event[@"geometrySampled"] = @"live_at_power_rising_edge";
     event[@"requiresClearCueAndObjectPaths"] = @YES;
@@ -1129,7 +1155,7 @@ static UIColor *V7Color(uint32_t rgb, CGFloat alpha) {
     headerRow.spacing = 8.0;
     UILabel *title = [self labelWithText:@"8BP AUTO AIM" font:headerFont color:primaryText];
     [title setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
-    UILabel *version = [self labelWithText:@"v7.0.0" font:versionFont color:accent];
+    UILabel *version = [self labelWithText:@"v7.0.1" font:versionFont color:accent];
     [version setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
     UIButton *close = [UIButton buttonWithType:UIButtonTypeSystem];
     close.translatesAutoresizingMaskIntoConstraints = NO;
