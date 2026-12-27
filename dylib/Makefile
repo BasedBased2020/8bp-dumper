@@ -5,7 +5,7 @@ INSTALL_TARGET_PROCESSES = pool
 include $(THEOS)/makefiles/common.mk
 
 TWEAK_NAME = EightBallOffsetDump
-EightBallOffsetDump_FILES = OffsetDump.mm
+EightBallOffsetDump_FILES = Probe.mm
 EightBallOffsetDump_CFLAGS = -fobjc-arc -O2
 EightBallOffsetDump_FRAMEWORKS = Foundation UIKit
 

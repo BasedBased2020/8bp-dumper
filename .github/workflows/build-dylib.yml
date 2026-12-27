@@ -1,4 +1,4 @@
-name: Build 8BP offset dumper
+name: Build 8BP dynamic probe
 
 on:
   workflow_dispatch:
@@ -20,7 +20,7 @@ jobs:
       - name: Upload dylib
         uses: actions/upload-artifact@v4
         with:
-          name: EightBallOffsetDump
+          name: EightBallDynamicProbeV4
           path: |
             dylib/EightBallOffsetDump.dylib
             dylib/libloader
