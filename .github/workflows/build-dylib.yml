@@ -1,4 +1,4 @@
-name: Build 8BP dynamic probe v7
+name: Build 8BP dynamic probe v8
 
 on:
   workflow_dispatch:
@@ -16,18 +16,24 @@ jobs:
 
       - name: Host-test pure ghost-ball solver
         run: |
-          mkdir -p /tmp/8bp-v7-host-test
+          mkdir -p /tmp/8bp-v8-host-test
           xcrun --sdk macosx clang++ -std=c++11 -Wall -Wextra -Werror \
-            -I dylib dylib/tests/aim_geometry_test.cpp -o /tmp/8bp-v7-host-test/aim_geometry_test
-          /tmp/8bp-v7-host-test/aim_geometry_test
+            -I dylib dylib/tests/aim_geometry_test.cpp -o /tmp/8bp-v8-host-test/aim_geometry_test
+          /tmp/8bp-v8-host-test/aim_geometry_test
 
-      - name: Compile arm64 iOS dylib (v7 automatic direct-pot aim)
+      - name: Host-test R2 configurable-power policy
+        run: |
+          xcrun --sdk macosx clang++ -std=c++11 -Wall -Wextra -Werror \
+            -I dylib dylib/tests/power_control_test.cpp -o /tmp/8bp-v8-host-test/power_control_test
+          /tmp/8bp-v8-host-test/power_control_test
+
+      - name: Compile arm64 iOS dylib (v8 R2 power plus v7 aim)
         run: bash dylib/build_macos.sh
 
       - name: Upload dylib
         uses: actions/upload-artifact@v4
         with:
-          name: EightBallDynamicProbeV7
+          name: EightBallDynamicProbeV8
           path: |
             dylib/EightBallOffsetDump.dylib
             dylib/libloader

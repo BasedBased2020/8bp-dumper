@@ -12,6 +12,7 @@
 
 #include "ProbeLayout.h"
 #include "AimGeometry.h"
+#include "PowerControl.h"
 
 #include <cmath>
 #include <cstdint>
@@ -46,6 +47,16 @@ typedef NS_ENUM(NSInteger, EightBallTrialPhase) {
     EightBallTrialPhaseAwaitingRelease = 2,
     EightBallTrialPhaseAwaitingMotion = 3,
 };
+
+typedef NS_ENUM(NSInteger, EightBallPowerPhase) {
+    EightBallPowerPhaseIdle = 0,
+    EightBallPowerPhaseArmed = 1,
+    EightBallPowerPhaseWatching = 2,
+    EightBallPowerPhaseCommitted = 3,
+    EightBallPowerPhaseAwaitingMotion = 4,
+};
+
+static const uint64_t kV8VisualCuePowerOffset = 0x3f0;
 
 static double V7NormalizeRad(double angle) {
     return eightball_aim_v7::NormalizeRadians(angle);
@@ -366,14 +377,18 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
 @interface EightBallV7Experiment : NSObject
 @property (nonatomic, assign) BOOL masterEnabled;
 @property (nonatomic, assign) BOOL aimTestEnabled;
+@property (nonatomic, assign) BOOL powerTestEnabled;
 @property (nonatomic, assign) BOOL dryRun;
 @property (nonatomic, assign) int targetBallNumber;
 @property (nonatomic, assign) int pocketIndex;
+@property (nonatomic, assign) int powerTargetPercent;
 @property (nonatomic, assign) EightBallTrialPhase phase;
+@property (nonatomic, assign) EightBallPowerPhase powerPhase;
 @property (nonatomic, copy) NSString *statusText;
 @property (nonatomic, copy) void (^stateChanged)(void);
 - (void)cycleTargetBallBy:(int)delta;
 - (void)cyclePocketBy:(int)delta;
+- (void)stepPowerTargetBy:(int)deltaSteps;
 - (void)setDryRun:(BOOL)dryRun;
 - (void)processRecord:(ProbeRecord &)rec;
 @end
@@ -391,6 +406,26 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
 @property (nonatomic, assign) double originalNormalizedRad;
 @property (nonatomic, assign) double requestedRad;
 @property (nonatomic, assign) BOOL hasRequestedAngle;
+@property (nonatomic, assign) BOOL previousPowerSampleActive;
+@property (nonatomic, assign) uint64_t powerTrialId;
+@property (nonatomic, assign) uint64_t powerTriggerSample;
+@property (nonatomic, assign) uint64_t powerTriggerMonoNs;
+@property (nonatomic, assign) uint64_t powerCommitSample;
+@property (nonatomic, assign) uint64_t powerCommitMonoNs;
+@property (nonatomic, assign) uint64_t powerReleaseSample;
+@property (nonatomic, assign) uint64_t powerReleaseMonoNs;
+@property (nonatomic, assign) double powerAtCommitBefore;
+@property (nonatomic, assign) double powerAtCommitAfter;
+@property (nonatomic, assign) double requestedPower;
+@property (nonatomic, assign) double powerAtRelease;
+@property (nonatomic, assign) BOOL powerWriteIssued;
+@property (nonatomic, assign) BOOL powerDriftObserved;
+@property (nonatomic, assign) BOOL powerCommittedWasDryRun;
+@property (nonatomic, assign) BOOL powerDriftEventSent;
+@property (nonatomic, assign) int powerStableCount;
+@property (nonatomic, assign) double powerStableLastPower;
+@property (nonatomic, assign) double powerStableTouchX;
+@property (nonatomic, assign) double powerStableTouchY;
 @end
 
 @implementation EightBallV7Experiment
@@ -400,10 +435,13 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
     if (self) {
         _masterEnabled = NO;
         _aimTestEnabled = NO;
+        _powerTestEnabled = NO;
         _dryRun = NO;
         _targetBallNumber = 1;
         _pocketIndex = 0;
+        _powerTargetPercent = eightball_power_v8::kDefaultTargetPercent;
         _phase = EightBallTrialPhaseIdle;
+        _powerPhase = EightBallPowerPhaseIdle;
         _statusText = @"OFF - all writes disabled";
     }
     return self;
@@ -416,12 +454,12 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
 
 - (void)logSessionConfiguration {
     NSMutableDictionary *event = V7Event(@"session_configured");
-    event[@"probeVersion"] = @"7.0.1";
-    event[@"eventSchema"] = @4;
+    event[@"probeVersion"] = @"8.0.0";
+    event[@"eventSchema"] = @5;
     event[@"traceMagic"] = @"8BPTRC04";
     event[@"traceFormatVersion"] = @(kProbeFormatVersion);
     event[@"traceRecordBytes"] = @(sizeof(ProbeRecord));
-    event[@"mode"] = @"automatic_aim_calculation_direct_pot";
+    event[@"mode"] = @"automatic_direct_pot_aim_and_r2_configurable_power";
     event[@"solverVersion"] = @"ghost_ball_centerline_v1";
     event[@"targetField"] = @"VisualGuide.guideAimAngle";
     event[@"targetFieldOffset"] = @"0x28";
@@ -454,6 +492,25 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
     event[@"defaultMasterEnabled"] = @NO;
     event[@"defaultAimTestEnabled"] = @NO;
     event[@"defaultDryRun"] = @NO;
+    event[@"runtimeFeatures"] = @[@"v7_1_automatic_aim", @"r2_configurable_power"];
+    event[@"powerMode"] = @"r2_configurable_power_normalized";
+    event[@"powerTargetField"] = @"VisualCue.mPower";
+    event[@"powerTargetFieldOffset"] = @"0x3f0";
+    event[@"powerTargetMinPercent"] = @(eightball_power_v8::kMinTargetPercent);
+    event[@"powerTargetMaxPercent"] = @(eightball_power_v8::kMaxTargetPercent);
+    event[@"powerTargetStepPercent"] = @(eightball_power_v8::kTargetStepPercent);
+    event[@"defaultPowerTargetPercent"] = @(eightball_power_v8::kDefaultTargetPercent);
+    event[@"powerWriteEncoding"] = @"binary64_target_percent_divided_by_100";
+    event[@"powerCommitStableActiveSamples"] = @(eightball_power_v8::kStableSamplesRequired);
+    event[@"powerStabilitySignals"] = @[@"cue.power", @"cue.previousTouchPointX", @"cue.previousTouchPointY"];
+    event[@"powerReadbackTolerance"] = @(eightball_power_v8::kReadbackTolerance);
+    event[@"maxPowerWritesPerTrial"] = @1;
+    event[@"maxPowerWritesPerArm"] = @1;
+    event[@"maxPowerWritesPerShot"] = @1;
+    event[@"powerCorrectionWritesAllowed"] = @NO;
+    event[@"powerTargetsObservedInV6"] = @[@"0.3403", @"1.0"];
+    event[@"powerCommitPolicy"] = @"single_store_only_after_identical_hold_then_read_only_tracking";
+    event[@"powerLaunchMetric"] = @"hypot(cueBall.velocityX, cueBall.velocityY) first sampled speed above launchSpeedThreshold";
     event[@"directory"] = gV7Directory ?: @"";
     V7WriteEvent(event);
 }
@@ -491,6 +548,22 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
     V7WriteEvent(change);
 
     if (!enabled) {
+        if (self.powerPhase == EightBallPowerPhaseArmed ||
+            self.powerPhase == EightBallPowerPhaseWatching) {
+            const BOOL wasCommitted = self.powerWriteIssued;
+            _powerTestEnabled = NO;
+            self.powerPhase = EightBallPowerPhaseIdle;
+            NSMutableDictionary *cancel = V7Event(@"power_trial_cancelled");
+            cancel[@"powerTrialId"] = @(self.powerTrialId);
+            cancel[@"stage"] = wasCommitted ? @"committed" : @"before_commit";
+            cancel[@"reason"] = @"master_disabled";
+            cancel[@"sampleNo"] = @(self.lastSampleNo);
+            cancel[@"monotonicNs"] = @(self.lastMonoNs);
+            cancel[@"writePerformed"] = @(self.powerWriteIssued);
+            cancel[@"writesIssued"] = @(self.powerWriteIssued ? 1 : 0);
+            V7WriteEvent(cancel);
+            self.statusText = @"CANCELLED - master off; no power write";
+        }
         const BOOL wasArmed = (self.phase == EightBallTrialPhaseArmed);
         _aimTestEnabled = NO;
         if (wasArmed) {
@@ -511,7 +584,7 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
         } else if (self.phase == EightBallTrialPhaseIdle) {
             self.statusText = @"OFF - all writes disabled";
         }
-    } else if (self.phase == EightBallTrialPhaseIdle) {
+    } else if (self.phase == EightBallTrialPhaseIdle && self.powerPhase == EightBallPowerPhaseIdle) {
         self.statusText = @"READY - master on, not armed";
     }
     [self notifyState];
@@ -519,7 +592,8 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
 
 - (void)setAimTestEnabled:(BOOL)enabled {
     if (enabled) {
-        if (!_masterEnabled || self.phase != EightBallTrialPhaseIdle) {
+        if (!_masterEnabled || self.phase != EightBallTrialPhaseIdle ||
+            self.powerPhase != EightBallPowerPhaseIdle) {
             [self notifyState];
             return;
         }
@@ -567,7 +641,7 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
 }
 
 - (void)cycleTargetBallBy:(int)delta {
-    if (self.phase != EightBallTrialPhaseIdle) {
+    if (self.phase != EightBallTrialPhaseIdle || self.powerPhase != EightBallPowerPhaseIdle) {
         [self notifyState];
         return;
     }
@@ -585,7 +659,7 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
 }
 
 - (void)cyclePocketBy:(int)delta {
-    if (self.phase != EightBallTrialPhaseIdle) {
+    if (self.phase != EightBallTrialPhaseIdle || self.powerPhase != EightBallPowerPhaseIdle) {
         [self notifyState];
         return;
     }
@@ -604,7 +678,7 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
 }
 
 - (void)setDryRun:(BOOL)dryRun {
-    if (self.phase != EightBallTrialPhaseIdle) {
+    if (self.phase != EightBallTrialPhaseIdle || self.powerPhase != EightBallPowerPhaseIdle) {
         [self notifyState];
         return;
     }
@@ -618,6 +692,503 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
     change[@"monotonicNs"] = @(self.lastMonoNs);
     V7WriteEvent(change);
     [self notifyState];
+}
+
+- (void)stepPowerTargetBy:(int)deltaSteps {
+    using namespace eightball_power_v8;
+    if (self.phase != EightBallTrialPhaseIdle || self.powerPhase != EightBallPowerPhaseIdle) {
+        [self notifyState];
+        return;
+    }
+    int next = self.powerTargetPercent + deltaSteps * kTargetStepPercent;
+    if (next < kMinTargetPercent) next = kMinTargetPercent;
+    if (next > kMaxTargetPercent) next = kMaxTargetPercent;
+    if (!IsValidTargetPercent(next) || next == self.powerTargetPercent) {
+        [self notifyState];
+        return;
+    }
+    self.powerTargetPercent = next;
+    self.statusText = [NSString stringWithFormat:@"POWER READY - %d%% selected; arm when ready", next];
+    NSMutableDictionary *selection = V7Event(@"power_target_selected");
+    selection[@"targetPercent"] = @(next);
+    selection[@"targetNormalized"] = @(RequestedPower(next));
+    selection[@"minimumObservedV6Power"] = @0.3403;
+    selection[@"maximumObservedV6Power"] = @1.0;
+    selection[@"sampleNo"] = @(self.lastSampleNo);
+    selection[@"monotonicNs"] = @(self.lastMonoNs);
+    V7WriteEvent(selection);
+    [self notifyState];
+}
+
+- (void)setPowerTestEnabled:(BOOL)enabled {
+    using namespace eightball_power_v8;
+    if (enabled) {
+        if (!_masterEnabled || self.phase != EightBallTrialPhaseIdle ||
+            self.powerPhase != EightBallPowerPhaseIdle ||
+            !IsValidTargetPercent(self.powerTargetPercent)) {
+            [self notifyState];
+            return;
+        }
+        _powerTestEnabled = YES;
+        self.powerPhase = EightBallPowerPhaseArmed;
+        self.powerTrialId++;
+        self.powerTriggerSample = 0;
+        self.powerTriggerMonoNs = 0;
+        self.powerCommitSample = 0;
+        self.powerCommitMonoNs = 0;
+        self.powerReleaseSample = 0;
+        self.powerReleaseMonoNs = 0;
+        self.powerAtCommitBefore = NAN;
+        self.powerAtCommitAfter = NAN;
+        self.powerAtRelease = NAN;
+        self.requestedPower = RequestedPower(self.powerTargetPercent);
+        self.powerWriteIssued = NO;
+        self.powerDriftObserved = NO;
+        self.powerCommittedWasDryRun = self.dryRun;
+        self.powerDriftEventSent = NO;
+        self.powerStableCount = 0;
+        self.powerStableLastPower = NAN;
+        self.powerStableTouchX = NAN;
+        self.powerStableTouchY = NAN;
+        self.statusText = [NSString stringWithFormat:@"PWR ARMED %d%% - pull power and HOLD STILL",
+                           self.powerTargetPercent];
+        NSMutableDictionary *armed = V7Event(@"power_trial_armed");
+        armed[@"powerTrialId"] = @(self.powerTrialId);
+        armed[@"targetPercent"] = @(self.powerTargetPercent);
+        armed[@"targetNormalized"] = @(self.requestedPower);
+        armed[@"writeIntent"] = @(!self.dryRun);
+        armed[@"mode"] = self.dryRun ? @"power_control_no_write" : @"r2_power_write";
+        armed[@"requiresStableActiveSamples"] = @(kStableSamplesRequired);
+        armed[@"stabilitySignals"] = @[@"cue.power", @"cue.previousTouchPointX", @"cue.previousTouchPointY"];
+        armed[@"sampleNo"] = @(self.lastSampleNo);
+        armed[@"monotonicNs"] = @(self.lastMonoNs);
+        V7WriteEvent(armed);
+        [self notifyState];
+        return;
+    }
+
+    if (self.powerPhase == EightBallPowerPhaseArmed ||
+        self.powerPhase == EightBallPowerPhaseWatching) {
+        NSString *stage = self.powerPhase == EightBallPowerPhaseArmed ? @"armed" : @"watching";
+        _powerTestEnabled = NO;
+        self.powerPhase = EightBallPowerPhaseIdle;
+        self.statusText = @"CANCELLED - power trial off; no write";
+        NSMutableDictionary *cancel = V7Event(@"power_trial_cancelled");
+        cancel[@"powerTrialId"] = @(self.powerTrialId);
+        cancel[@"targetPercent"] = @(self.powerTargetPercent);
+        cancel[@"stage"] = stage;
+        cancel[@"reason"] = @"feature_disabled";
+        cancel[@"sampleNo"] = @(self.lastSampleNo);
+        cancel[@"monotonicNs"] = @(self.lastMonoNs);
+        cancel[@"writePerformed"] = @NO;
+        cancel[@"writesIssued"] = @0;
+        V7WriteEvent(cancel);
+        [self notifyState];
+    } else if (self.powerPhase == EightBallPowerPhaseIdle) {
+        _powerTestEnabled = NO;
+        [self notifyState];
+    }
+}
+
+- (BOOL)isEligibleForPower:(const ProbeRecord &)rec {
+    if (!V7IsAcceptedPlayMode(rec.game.gameMode)) return NO;
+    if (rec.playerAddress == 0 || rec.lastPlayerAddress != rec.playerAddress) return NO;
+    if (rec.game.hasEnteredPlayerTurn == 0.0) return NO;
+    if (!V7IsPlausibleDataPointer(rec.cueAddress)) return NO;
+    return YES;
+}
+
+- (void)cancelPowerBeforeCommitWithReason:(NSString *)reason record:(const ProbeRecord &)rec {
+    _powerTestEnabled = NO;
+    self.powerPhase = EightBallPowerPhaseIdle;
+    self.statusText = [NSString stringWithFormat:@"NO POWER WRITE - %@", reason];
+    NSMutableDictionary *cancel = V7Event(@"power_trial_cancelled");
+    cancel[@"powerTrialId"] = @(self.powerTrialId);
+    cancel[@"targetPercent"] = @(self.powerTargetPercent);
+    cancel[@"stage"] = @"watching_before_commit";
+    cancel[@"reason"] = reason;
+    cancel[@"sampleNo"] = @(rec.sampleNo);
+    cancel[@"monotonicNs"] = @(rec.monotonicNs);
+    cancel[@"observedPower"] = V7JSONDouble(rec.cue.power);
+    cancel[@"observedPowerMode"] = V7JSONDouble(rec.cue.powerMode);
+    cancel[@"writePerformed"] = @NO;
+    cancel[@"writesIssued"] = @0;
+    V7WriteEvent(cancel);
+    [self notifyState];
+}
+
+- (void)beginPowerWatchingWithRecord:(const ProbeRecord &)rec {
+    using namespace eightball_power_v8;
+    self.powerTriggerSample = rec.sampleNo;
+    self.powerTriggerMonoNs = rec.monotonicNs;
+    self.powerReleaseSample = 0;
+    self.powerReleaseMonoNs = 0;
+    self.powerWriteIssued = NO;
+    self.powerDriftObserved = NO;
+    self.powerDriftEventSent = NO;
+    StabilitySample sample;
+    self.powerStableCount = UpdateStability(sample, true, rec.cue.power,
+                                             rec.cue.previousTouchPointX,
+                                             rec.cue.previousTouchPointY);
+    self.powerStableLastPower = self.powerStableCount > 0 ? rec.cue.power : NAN;
+    self.powerStableTouchX = rec.cue.previousTouchPointX;
+    self.powerStableTouchY = rec.cue.previousTouchPointY;
+    NSMutableDictionary *event = V7Event(self.powerCommittedWasDryRun
+                                          ? @"power_control_tracking_started"
+                                          : @"power_watch_started");
+    event[@"powerTrialId"] = @(self.powerTrialId);
+    event[@"targetPercent"] = @(self.powerTargetPercent);
+    event[@"targetNormalized"] = @(self.requestedPower);
+    event[@"mode"] = self.powerCommittedWasDryRun ? @"power_control_no_write" : @"r2_power_write";
+    event[@"trigger"] = @"powerMode_rising_edge_while_local_player_eligible";
+    event[@"baselinePower"] = V7JSONDouble(rec.cue.power);
+    event[@"baselinePreviousTouchX"] = V7JSONDouble(rec.cue.previousTouchPointX);
+    event[@"baselinePreviousTouchY"] = V7JSONDouble(rec.cue.previousTouchPointY);
+    event[@"triggerSample"] = @(rec.sampleNo);
+    event[@"monotonicNs"] = @(rec.monotonicNs);
+    event[@"wallclockNs"] = @(rec.wallclockNs);
+    event[@"gmAddress"] = V7Hex(rec.gmAddress);
+    event[@"cueAddress"] = V7Hex(rec.cueAddress);
+    event[@"gameMode"] = V7JSONDouble(rec.game.gameMode);
+    event[@"writePerformed"] = @NO;
+    event[@"writesIssued"] = @0;
+    if (self.powerCommittedWasDryRun) {
+        _powerTestEnabled = NO;
+        self.powerPhase = EightBallPowerPhaseWatching;
+        event[@"requiresStableActiveSamples"] = @0;
+        event[@"note"] = @"control tracks natural gesture power; no stable-hold gate and no write";
+        self.statusText = [NSString stringWithFormat:@"PWR CONTROL %d%% - natural power tracked; no write",
+                           self.powerTargetPercent];
+    } else {
+        self.powerPhase = EightBallPowerPhaseWatching;
+        event[@"requiresStableActiveSamples"] = @(kStableSamplesRequired);
+        event[@"initialStableCount"] = @(self.powerStableCount);
+        self.statusText = [NSString stringWithFormat:@"PWR PULL %d%% target - hold finger still for commit",
+                           self.powerTargetPercent];
+    }
+    V7WriteEvent(event);
+    [self notifyState];
+}
+
+- (void)commitPowerWithRecord:(ProbeRecord &)rec {
+    using namespace eightball_power_v8;
+    const double requested = self.requestedPower;
+    if (!std::isfinite(rec.cue.powerMode) || rec.cue.powerMode == 0.0 ||
+        !CanWritePower(_masterEnabled, _powerTestEnabled, self.dryRun,
+                       self.phase == EightBallTrialPhaseIdle, rec.cue.powerMode != 0.0,
+                       V7IsPlausibleDataPointer(rec.cueAddress), self.powerTargetPercent,
+                       self.powerStableCount)) {
+        [self cancelPowerBeforeCommitWithReason:@"write_gate_rejected" record:rec];
+        return;
+    }
+    const double beforeSample = rec.cue.power;
+    volatile double *slot = (volatile double *)(rec.cueAddress + kV8VisualCuePowerOffset);
+    const double before = *slot;
+    *slot = requested;
+    const double after = *slot;
+    const BOOL matches = std::isfinite(after) && std::fabs(after - requested) <= kReadbackTolerance;
+    rec.cue.power = after;
+    self.powerAtCommitBefore = before;
+    self.powerAtCommitAfter = after;
+    self.powerCommitSample = rec.sampleNo;
+    self.powerCommitMonoNs = rec.monotonicNs;
+    self.powerWriteIssued = YES;
+    self.powerPhase = EightBallPowerPhaseCommitted;
+    _powerTestEnabled = NO;
+    self.statusText = matches
+        ? [NSString stringWithFormat:@"PWR COMMITTED %d%% - RELEASE finger; no more writes", self.powerTargetPercent]
+        : @"PWR WRITE READBACK FAILED - no more writes; tracking";
+
+    NSMutableDictionary *event = V7Event(@"power_committed");
+    event[@"powerTrialId"] = @(self.powerTrialId);
+    event[@"targetPercent"] = @(self.powerTargetPercent);
+    event[@"requestedNormalizedPower"] = @(requested);
+    event[@"field"] = @"VisualCue.mPower";
+    event[@"fieldOffset"] = @"0x3f0";
+    event[@"gmAddress"] = V7Hex(rec.gmAddress);
+    event[@"cueAddress"] = V7Hex(rec.cueAddress);
+    event[@"sampleNo"] = @(rec.sampleNo);
+    event[@"monotonicNs"] = @(rec.monotonicNs);
+    event[@"wallclockNs"] = @(rec.wallclockNs);
+    event[@"triggerSample"] = @(self.powerTriggerSample);
+    event[@"stableActiveSamples"] = @(self.powerStableCount);
+    event[@"stableTouchX"] = V7JSONDouble(self.powerStableTouchX);
+    event[@"stableTouchY"] = V7JSONDouble(self.powerStableTouchY);
+    event[@"sampledPowerAtCommit"] = V7JSONDouble(beforeSample);
+    event[@"preWriteReadback"] = @(before);
+    event[@"postWriteReadback"] = @(after);
+    event[@"readbackError"] = @(after - requested);
+    event[@"readbackMatchesRequested"] = @(matches);
+    event[@"binary64ExactReadback"] = @(after == requested);
+    event[@"writePerformed"] = @YES;
+    event[@"writesIssued"] = @1;
+    event[@"maxWritesForThisTrial"] = @1;
+    event[@"correctionWritesAllowed"] = @NO;
+    event[@"gameMode"] = V7JSONDouble(rec.game.gameMode);
+    event[@"powerModeActive"] = @(rec.cue.powerMode != 0.0);
+    V7WriteEvent(event);
+    [self notifyState];
+}
+
+- (void)observePowerReleaseWithRecord:(const ProbeRecord &)rec {
+    using namespace eightball_power_v8;
+    self.powerReleaseSample = rec.sampleNo;
+    self.powerReleaseMonoNs = rec.monotonicNs;
+    self.powerAtRelease = rec.cue.power;
+    const HeldObservation releaseObservation = EvaluateCommitted(false, rec.cue.power, self.requestedPower);
+    const BOOL readable = std::isfinite(rec.cue.power);
+    const double error = readable ? rec.cue.power - self.requestedPower : NAN;
+    const BOOL matched = readable && std::fabs(error) <= kReadbackTolerance;
+    const BOOL held = self.powerWriteIssued && !self.powerDriftObserved &&
+                      releaseObservation == HeldObservation::ReleasedStillRequested;
+    NSMutableDictionary *event = V7Event(@"power_released");
+    event[@"powerTrialId"] = @(self.powerTrialId);
+    event[@"targetPercent"] = @(self.powerTargetPercent);
+    event[@"requestedNormalizedPower"] = @(self.requestedPower);
+    event[@"mode"] = self.powerCommittedWasDryRun ? @"power_control_no_write" : @"r2_power_write";
+    event[@"triggerSample"] = @(self.powerTriggerSample);
+    event[@"commitSample"] = self.powerCommitSample ? (id)@(self.powerCommitSample) : (id)[NSNull null];
+    event[@"releaseSample"] = @(rec.sampleNo);
+    event[@"monotonicNs"] = @(rec.monotonicNs);
+    event[@"wallclockNs"] = @(rec.wallclockNs);
+    event[@"cueAddress"] = V7Hex(rec.cueAddress);
+    event[@"powerAtRelease"] = V7JSONDouble(rec.cue.power);
+    event[@"releasePowerError"] = V7JSONDouble(error);
+    event[@"releasePowerMatchesRequested"] = @(matched);
+    event[@"writePerformed"] = @(self.powerWriteIssued);
+    event[@"writesIssued"] = @(self.powerWriteIssued ? 1 : 0);
+    event[@"driftObservedAfterWrite"] = @(self.powerDriftObserved);
+    event[@"powerHeldAtRelease"] = @(held);
+    if (self.powerWriteIssued) {
+        event[@"samplesFromCommit"] = @(rec.sampleNo - self.powerCommitSample);
+        event[@"nsFromCommit"] = @(rec.monotonicNs - self.powerCommitMonoNs);
+    }
+    V7WriteEvent(event);
+    self.powerPhase = EightBallPowerPhaseAwaitingMotion;
+    self.statusText = self.powerWriteIssued
+        ? (held ? @"PWR TRACKING - target held at release; waiting launch"
+                : @"PWR TRACKING - readback changed after write; natural launch tracked")
+        : ([self.powerCommittedWasDryRun
+              ? @"PWR CONTROL - natural power released; waiting launch"
+              : @"PWR MISSED - released before commit; no write"]);
+    [self notifyState];
+}
+
+- (BOOL)observePowerMotionWithRecord:(const ProbeRecord &)rec {
+    using namespace eightball_power_v8;
+    double speed = 0.0;
+    double velocityX = 0.0;
+    double velocityY = 0.0;
+    if (![self cueBallLaunch:rec speed:&speed velocityX:&velocityX velocityY:&velocityY]) return NO;
+    const BOOL readable = std::isfinite(rec.cue.power);
+    const double powerError = readable ? rec.cue.power - self.requestedPower : NAN;
+    const BOOL matched = readable && std::fabs(powerError) <= kReadbackTolerance;
+    const BOOL heldAtLaunch = self.powerWriteIssued && !self.powerDriftObserved &&
+                              EvaluateCommitted(false, rec.cue.power, self.requestedPower) ==
+                                  HeldObservation::ReleasedStillRequested;
+    NSMutableDictionary *event = V7Event(@"power_launch_observed");
+    event[@"powerTrialId"] = @(self.powerTrialId);
+    event[@"targetPercent"] = @(self.powerTargetPercent);
+    event[@"requestedNormalizedPower"] = @(self.requestedPower);
+    event[@"mode"] = self.powerCommittedWasDryRun ? @"power_control_no_write" : @"r2_power_write";
+    event[@"triggerSample"] = @(self.powerTriggerSample);
+    event[@"commitSample"] = self.powerCommitSample ? (id)@(self.powerCommitSample) : (id)[NSNull null];
+    event[@"releaseSample"] = @(self.powerReleaseSample);
+    event[@"launchSample"] = @(rec.sampleNo);
+    event[@"monotonicNs"] = @(rec.monotonicNs);
+    event[@"wallclockNs"] = @(rec.wallclockNs);
+    event[@"samplesFromRelease"] = @(rec.sampleNo - self.powerReleaseSample);
+    event[@"nsFromRelease"] = @(rec.monotonicNs - self.powerReleaseMonoNs);
+    event[@"powerAtLaunch"] = V7JSONDouble(rec.cue.power);
+    event[@"launchPowerError"] = V7JSONDouble(powerError);
+    event[@"launchPowerMatchesRequested"] = @(matched);
+    event[@"writePerformed"] = @(self.powerWriteIssued);
+    event[@"writesIssued"] = @(self.powerWriteIssued ? 1 : 0);
+    event[@"driftObservedAfterWrite"] = @(self.powerDriftObserved);
+    event[@"powerHeldAtLaunch"] = @(heldAtLaunch);
+    event[@"launchSpeed"] = @(speed);
+    event[@"launchSpeedSquared"] = @(speed * speed);
+    event[@"cueVelocityX"] = @(velocityX);
+    event[@"cueVelocityY"] = @(velocityY);
+    event[@"speedMetric"] = @"hypot(cueBall.velocityX,cueBall.velocityY)";
+    event[@"launchSpeedThreshold"] = @(kV7LaunchSpeedThreshold);
+    event[@"gameMode"] = V7JSONDouble(rec.game.gameMode);
+    V7WriteEvent(event);
+    self.statusText = [NSString stringWithFormat:@"PWR DONE %d%% - %@ launch %.2f (writes %d)",
+                       self.powerTargetPercent,
+                       self.powerWriteIssued ? (heldAtLaunch ? @"held" : @"NOT HELD") : @"natural",
+                       speed, self.powerWriteIssued ? 1 : 0];
+    self.powerPhase = EightBallPowerPhaseIdle;
+    _powerTestEnabled = NO;
+    [self notifyState];
+    return YES;
+}
+
+- (void)timeoutPowerWithoutMotionWithRecord:(const ProbeRecord &)rec {
+    NSMutableDictionary *event = V7Event(@"power_trial_ended_no_launch");
+    event[@"powerTrialId"] = @(self.powerTrialId);
+    event[@"targetPercent"] = @(self.powerTargetPercent);
+    event[@"requestedNormalizedPower"] = @(self.requestedPower);
+    event[@"mode"] = self.powerCommittedWasDryRun ? @"power_control_no_write" : @"r2_power_write";
+    event[@"triggerSample"] = @(self.powerTriggerSample);
+    event[@"commitSample"] = self.powerCommitSample ? (id)@(self.powerCommitSample) : (id)[NSNull null];
+    event[@"releaseSample"] = @(self.powerReleaseSample);
+    event[@"lastSample"] = @(rec.sampleNo);
+    event[@"monotonicNs"] = @(rec.monotonicNs);
+    event[@"reason"] = @"no_cue_ball_launch_within_timeout";
+    event[@"timeoutNs"] = @(kV7NoLaunchTimeoutNs);
+    event[@"powerAtTimeout"] = V7JSONDouble(rec.cue.power);
+    event[@"writePerformed"] = @(self.powerWriteIssued);
+    event[@"writesIssued"] = @(self.powerWriteIssued ? 1 : 0);
+    event[@"driftObservedAfterWrite"] = @(self.powerDriftObserved);
+    V7WriteEvent(event);
+    self.powerPhase = EightBallPowerPhaseIdle;
+    _powerTestEnabled = NO;
+    self.statusText = self.powerWriteIssued ? @"PWR ENDED - no launch after write"
+                                             : @"PWR ENDED - no launch; no write";
+    [self notifyState];
+}
+
+- (void)processPowerRecord:(ProbeRecord &)rec {
+    using namespace eightball_power_v8;
+    const BOOL active = rec.cue.powerMode != 0.0;
+    const BOOL rising = active && !self.previousPowerSampleActive;
+    self.previousPowerSampleActive = active;
+
+    if (self.powerPhase == EightBallPowerPhaseIdle) return;
+
+    if (self.powerPhase == EightBallPowerPhaseArmed) {
+        if (!_masterEnabled || !_powerTestEnabled) {
+            self.powerPhase = EightBallPowerPhaseIdle;
+            _powerTestEnabled = NO;
+            [self notifyState];
+            return;
+        }
+        if (!rising) return;
+        if (![self isEligibleForPower:rec]) {
+            _powerTestEnabled = NO;
+            self.powerPhase = EightBallPowerPhaseIdle;
+            self.statusText = @"NO POWER WRITE - not local player's eligible turn";
+            NSMutableDictionary *refused = V7Event(@"power_trial_refused");
+            refused[@"powerTrialId"] = @(self.powerTrialId);
+            refused[@"targetPercent"] = @(self.powerTargetPercent);
+            refused[@"reason"] = @"local_player_turn_or_pointer_not_eligible";
+            refused[@"sampleNo"] = @(rec.sampleNo);
+            refused[@"monotonicNs"] = @(rec.monotonicNs);
+            refused[@"gameMode"] = V7JSONDouble(rec.game.gameMode);
+            refused[@"writePerformed"] = @NO;
+            refused[@"writesIssued"] = @0;
+            V7WriteEvent(refused);
+            [self notifyState];
+            return;
+        }
+        [self beginPowerWatchingWithRecord:rec];
+        return;
+    }
+
+    if (self.powerPhase == EightBallPowerPhaseWatching) {
+        if (!self.powerCommittedWasDryRun) {
+            if (!_masterEnabled || !_powerTestEnabled) {
+                [self cancelPowerBeforeCommitWithReason:@"gate_disabled_before_commit" record:rec];
+                return;
+            }
+            if (![self isEligibleForPower:rec]) {
+                [self cancelPowerBeforeCommitWithReason:@"eligibility_lost_before_commit" record:rec];
+                return;
+            }
+        }
+        if (active) {
+            if (!self.powerCommittedWasDryRun) {
+                StabilitySample sample;
+                sample.hasPrevious = self.powerStableCount > 0 &&
+                                     std::isfinite(self.powerStableLastPower);
+                sample.power = self.powerStableLastPower;
+                sample.touchX = self.powerStableTouchX;
+                sample.touchY = self.powerStableTouchY;
+                sample.stableCount = self.powerStableCount;
+                self.powerStableCount = UpdateStability(sample, true, rec.cue.power,
+                                                         rec.cue.previousTouchPointX,
+                                                         rec.cue.previousTouchPointY);
+                self.powerStableLastPower = self.powerStableCount > 0 ? rec.cue.power : NAN;
+                self.powerStableTouchX = rec.cue.previousTouchPointX;
+                self.powerStableTouchY = rec.cue.previousTouchPointY;
+                if (CanWritePower(_masterEnabled, _powerTestEnabled, self.dryRun,
+                                  self.phase == EightBallTrialPhaseIdle, active,
+                                  V7IsPlausibleDataPointer(rec.cueAddress), self.powerTargetPercent,
+                                  self.powerStableCount)) {
+                    [self commitPowerWithRecord:rec];
+                }
+            }
+            return;
+        }
+        if (!self.powerCommittedWasDryRun) {
+            self.powerReleaseSample = rec.sampleNo;
+            self.powerReleaseMonoNs = rec.monotonicNs;
+            self.powerAtRelease = rec.cue.power;
+            _powerTestEnabled = NO;
+            self.powerPhase = EightBallPowerPhaseAwaitingMotion;
+            NSMutableDictionary *missed = V7Event(@"power_released_before_commit");
+            missed[@"powerTrialId"] = @(self.powerTrialId);
+            missed[@"targetPercent"] = @(self.powerTargetPercent);
+            missed[@"requestedNormalizedPower"] = @(self.requestedPower);
+            missed[@"reason"] = @"released_before_stable_hold_commit";
+            missed[@"triggerSample"] = @(self.powerTriggerSample);
+            missed[@"releaseSample"] = @(rec.sampleNo);
+            missed[@"monotonicNs"] = @(rec.monotonicNs);
+            missed[@"stableActiveSamplesObserved"] = @(self.powerStableCount);
+            missed[@"requiredStableActiveSamples"] = @(kStableSamplesRequired);
+            missed[@"powerAtRelease"] = V7JSONDouble(rec.cue.power);
+            missed[@"writePerformed"] = @NO;
+            missed[@"writesIssued"] = @0;
+            V7WriteEvent(missed);
+            self.statusText = @"PWR MISSED - released before commit; no write";
+            [self notifyState];
+            (void)[self observePowerMotionWithRecord:rec];
+            return;
+        }
+        [self observePowerReleaseWithRecord:rec];
+        (void)[self observePowerMotionWithRecord:rec];
+        return;
+    }
+
+    if (self.powerPhase == EightBallPowerPhaseCommitted) {
+        const HeldObservation observation = EvaluateCommitted(active, rec.cue.power, self.requestedPower);
+        if (!IsHeldObservation(observation)) {
+            self.powerDriftObserved = YES;
+            if (!self.powerDriftEventSent) {
+                self.powerDriftEventSent = YES;
+                NSMutableDictionary *drift = V7Event(@"power_write_not_held");
+                drift[@"powerTrialId"] = @(self.powerTrialId);
+                drift[@"targetPercent"] = @(self.powerTargetPercent);
+                drift[@"requestedNormalizedPower"] = @(self.requestedPower);
+                drift[@"sampleNo"] = @(rec.sampleNo);
+                drift[@"monotonicNs"] = @(rec.monotonicNs);
+                drift[@"powerModeActive"] = @(active);
+                drift[@"observedPower"] = V7JSONDouble(rec.cue.power);
+                drift[@"observedError"] = V7JSONDouble(rec.cue.power - self.requestedPower);
+                drift[@"writePerformed"] = @YES;
+                drift[@"writesIssued"] = @1;
+                drift[@"correctiveWritesIssued"] = @0;
+                drift[@"reason"] = active ? @"mPower_changed_while_power_mode_active"
+                                          : @"mPower_not_requested_at_release";
+                V7WriteEvent(drift);
+                self.statusText = @"PWR OVERWRITTEN - natural power tracked; no more writes";
+                [self notifyState];
+            }
+        }
+        if (active) return;
+        [self observePowerReleaseWithRecord:rec];
+        (void)[self observePowerMotionWithRecord:rec];
+        return;
+    }
+
+    if (self.powerPhase == EightBallPowerPhaseAwaitingMotion) {
+        if ([self observePowerMotionWithRecord:rec]) return;
+        if (rec.monotonicNs > self.powerReleaseMonoNs &&
+            rec.monotonicNs - self.powerReleaseMonoNs > kV7NoLaunchTimeoutNs) {
+            [self timeoutPowerWithoutMotionWithRecord:rec];
+        }
+    }
 }
 
 - (BOOL)isEligibleForWrite:(const ProbeRecord &)rec {
@@ -939,6 +1510,7 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
     const BOOL powerActive = rec.cue.powerMode != 0.0;
     const BOOL risingEdge = powerActive && !self.previousPowerActive;
     self.previousPowerActive = powerActive;
+    [self processPowerRecord:rec];
 
     if (self.phase == EightBallTrialPhaseIdle) return;
 
@@ -1022,7 +1594,11 @@ static UIColor *V7Color(uint32_t rgb, CGFloat alpha) {
 @property (nonatomic, strong) UIView *panelView;
 @property (nonatomic, strong) UISwitch *masterSwitch;
 @property (nonatomic, strong) UISwitch *aimSwitch;
+@property (nonatomic, strong) UISwitch *powerSwitch;
 @property (nonatomic, strong) UISwitch *dryRunSwitch;
+@property (nonatomic, strong) UIButton *powerDownButton;
+@property (nonatomic, strong) UIButton *powerUpButton;
+@property (nonatomic, strong) UILabel *powerValueLabel;
 @property (nonatomic, strong) UIButton *targetPrevButton;
 @property (nonatomic, strong) UIButton *targetNextButton;
 @property (nonatomic, strong) UIButton *pocketPrevButton;
@@ -1153,9 +1729,9 @@ static UIColor *V7Color(uint32_t rgb, CGFloat alpha) {
     headerRow.axis = UILayoutConstraintAxisHorizontal;
     headerRow.alignment = UIStackViewAlignmentCenter;
     headerRow.spacing = 8.0;
-    UILabel *title = [self labelWithText:@"8BP AUTO AIM" font:headerFont color:primaryText];
+    UILabel *title = [self labelWithText:@"8BP POWER + AIM" font:headerFont color:primaryText];
     [title setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
-    UILabel *version = [self labelWithText:@"v7.0.1" font:versionFont color:accent];
+    UILabel *version = [self labelWithText:@"v8.0.0" font:versionFont color:accent];
     [version setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
     UIButton *close = [UIButton buttonWithType:UIButtonTypeSystem];
     close.translatesAutoresizingMaskIntoConstraints = NO;
@@ -1191,6 +1767,57 @@ static UIColor *V7Color(uint32_t rgb, CGFloat alpha) {
     [masterRow addArrangedSubview:masterLabel];
     [masterRow addArrangedSubview:master];
     [stack addArrangedSubview:masterRow];
+
+    UILabel *powerSection = [self labelWithText:@"R2 CONFIGURABLE POWER" font:sectionFont color:accent];
+    [stack addArrangedSubview:powerSection];
+
+    UIStackView *powerArmRow = [[UIStackView alloc] init];
+    powerArmRow.axis = UILayoutConstraintAxisHorizontal;
+    powerArmRow.alignment = UIStackViewAlignmentCenter;
+    UILabel *powerArmLabel = [self labelWithText:@"Arm next power test" font:rowFont color:primaryText];
+    [powerArmLabel setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
+    UISwitch *powerArm = [[UISwitch alloc] init];
+    powerArm.onTintColor = accent;
+    powerArm.accessibilityLabel = @"Arm next power test";
+    powerArm.accessibilityIdentifier = @"v8.power.arm";
+    [powerArm addTarget:self action:@selector(powerArmChanged:) forControlEvents:UIControlEventValueChanged];
+    self.powerSwitch = powerArm;
+    [powerArmRow addArrangedSubview:powerArmLabel];
+    [powerArmRow addArrangedSubview:powerArm];
+    [stack addArrangedSubview:powerArmRow];
+
+    UILabel *powerCaption = [self labelWithText:@"TARGET POWER (35-100%, 5% STEPS)" font:sectionFont color:secondaryText];
+    [stack addArrangedSubview:powerCaption];
+
+    UIStackView *powerRow = [[UIStackView alloc] init];
+    powerRow.axis = UILayoutConstraintAxisHorizontal;
+    powerRow.alignment = UIStackViewAlignmentCenter;
+    powerRow.spacing = 6.0;
+    self.powerDownButton = [self stepButtonWithTitle:@"<"
+                                    accessibilityLabel:@"Lower target power by five percent"
+                                            identifier:@"v8.power.down"
+                                                action:@selector(powerDownTapped:)];
+    self.powerUpButton = [self stepButtonWithTitle:@">"
+                                  accessibilityLabel:@"Raise target power by five percent"
+                                          identifier:@"v8.power.up"
+                                              action:@selector(powerUpTapped:)];
+    UILabel *powerValue = [self labelWithText:@"65%"
+                                        font:[UIFont monospacedSystemFontOfSize:16 weight:UIFontWeightHeavy]
+                                       color:accent];
+    powerValue.textAlignment = NSTextAlignmentCenter;
+    powerValue.accessibilityIdentifier = @"v8.power.value";
+    self.powerValueLabel = powerValue;
+    [powerRow addArrangedSubview:self.powerDownButton];
+    [powerRow addArrangedSubview:powerValue];
+    [powerRow addArrangedSubview:self.powerUpButton];
+    [stack addArrangedSubview:powerRow];
+
+    UILabel *powerHint = [self labelWithText:@"R2: choose %, Arm, pull down, then HOLD STILL about 0.1 s until COMMITTED. Release to shoot. Exactly one write; if the game changes it, trace says NOT HELD and no correction is sent. Control writes neither aim nor power."
+                                       font:smallFont
+                                      color:secondaryText];
+    powerHint.numberOfLines = 0;
+    powerHint.lineBreakMode = NSLineBreakByWordWrapping;
+    [stack addArrangedSubview:powerHint];
 
     UILabel *section = [self labelWithText:@"AUTOMATIC DIRECT POT" font:sectionFont color:accent];
     [stack addArrangedSubview:section];
@@ -1277,7 +1904,7 @@ static UIColor *V7Color(uint32_t rgb, CGFloat alpha) {
     [dryRunRow addArrangedSubview:dryRun];
     [stack addArrangedSubview:dryRunRow];
 
-    UILabel *hint = [self labelWithText:@"Pick target and pocket, enable Arm, then pull power. One exact guide-angle write for an unobstructed direct pot. Control computes without writing. Mode 5 or 7, your turn."
+    UILabel *hint = [self labelWithText:@"Aim (v7 behavior kept): pick ball and pocket, enable its Arm, then pull. One guide-angle write for an unobstructed direct pot. Aim and power cannot be armed together. Mode 5 or 7, your turn."
                                    font:smallFont
                                   color:secondaryText];
     hint.numberOfLines = 0;
@@ -1330,20 +1957,28 @@ static UIColor *V7Color(uint32_t rgb, CGFloat alpha) {
     EightBallV7Experiment *experiment = self.experiment;
     self.masterSwitch.on = experiment.masterEnabled;
     self.aimSwitch.on = experiment.aimTestEnabled;
+    self.powerSwitch.on = experiment.powerTestEnabled;
     self.dryRunSwitch.on = experiment.dryRun;
+    self.powerValueLabel.text = [NSString stringWithFormat:@"%d%%", experiment.powerTargetPercent];
+    self.powerValueLabel.accessibilityValue = [NSString stringWithFormat:@"%d percent power", experiment.powerTargetPercent];
     self.targetValueLabel.text = [NSString stringWithFormat:@"BALL %d", experiment.targetBallNumber];
     self.targetValueLabel.accessibilityValue = [NSString stringWithFormat:@"Ball %d of 15", experiment.targetBallNumber];
     self.pocketValueLabel.text = V7PocketName(experiment.pocketIndex);
     self.pocketValueLabel.accessibilityValue = [NSString stringWithFormat:@"%@, pocket %d of 6",
                                                V7PocketName(experiment.pocketIndex), experiment.pocketIndex + 1];
     const BOOL idle = experiment.phase == EightBallTrialPhaseIdle;
-    self.aimSwitch.enabled = experiment.masterEnabled && (idle || experiment.aimTestEnabled);
-    const BOOL selectionEnabled = experiment.masterEnabled && idle;
+    const BOOL powerIdle = experiment.powerPhase == EightBallPowerPhaseIdle;
+    const BOOL bothIdle = idle && powerIdle;
+    self.aimSwitch.enabled = experiment.masterEnabled && powerIdle && (idle || experiment.aimTestEnabled);
+    self.powerSwitch.enabled = experiment.masterEnabled && idle && (powerIdle || experiment.powerTestEnabled);
+    const BOOL selectionEnabled = experiment.masterEnabled && bothIdle;
+    self.powerDownButton.enabled = selectionEnabled && experiment.powerTargetPercent > eightball_power_v8::kMinTargetPercent;
+    self.powerUpButton.enabled = selectionEnabled && experiment.powerTargetPercent < eightball_power_v8::kMaxTargetPercent;
     self.targetPrevButton.enabled = selectionEnabled;
     self.targetNextButton.enabled = selectionEnabled;
     self.pocketPrevButton.enabled = selectionEnabled;
     self.pocketNextButton.enabled = selectionEnabled;
-    self.dryRunSwitch.enabled = experiment.masterEnabled && idle;
+    self.dryRunSwitch.enabled = experiment.masterEnabled && bothIdle;
     self.statusLabel.text = experiment.statusText ?: @"";
 }
 
@@ -1354,6 +1989,23 @@ static UIColor *V7Color(uint32_t rgb, CGFloat alpha) {
 
 - (void)armChanged:(UISwitch *)sender {
     self.experiment.aimTestEnabled = sender.isOn;
+    [self refreshUI];
+}
+
+- (void)powerArmChanged:(UISwitch *)sender {
+    self.experiment.powerTestEnabled = sender.isOn;
+    [self refreshUI];
+}
+
+- (void)powerDownTapped:(UIButton *)sender {
+    (void)sender;
+    [self.experiment stepPowerTargetBy:-1];
+    [self refreshUI];
+}
+
+- (void)powerUpTapped:(UIButton *)sender {
+    (void)sender;
+    [self.experiment stepPowerTargetBy:1];
     [self refreshUI];
 }
 
@@ -1538,7 +2190,7 @@ void EightBallV7Configure(NSString *directory, NSString *stamp, uint64_t session
     }
     gV7Directory = [directory copy];
     gV7SessionId = sessionId;
-    gV7EventFileName = [NSString stringWithFormat:@"8bp_v7_events_%@.jsonl", stamp ?: @"unknown"];
+    gV7EventFileName = [NSString stringWithFormat:@"8bp_v8_events_%@.jsonl", stamp ?: @"unknown"];
     gV7EventPath = [gV7Directory stringByAppendingPathComponent:gV7EventFileName];
     gV7EventFd = open(gV7EventPath.fileSystemRepresentation,
                       O_WRONLY | O_CREAT | O_TRUNC | O_APPEND, 0644);

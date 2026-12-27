@@ -529,8 +529,8 @@ static void WriteSessionInfo(void) {
     NSISO8601DateFormatter *formatter = [[NSISO8601DateFormatter alloc] init];
     NSString *started = [formatter stringFromDate:[NSDate date]];
     NSDictionary *info = @{
-        @"product": @"EightBallDynamicProbe-v7-AutoAim",
-        @"probeVersion": @"7.0.1",
+        @"product": @"EightBallDynamicProbe-v8-PowerAim",
+        @"probeVersion": @"8.0.0",
         @"formatVersion": @(kProbeFormatVersion),
         @"headerBytes": @(sizeof(ProbeFileHeader)),
         @"recordBytes": @(sizeof(ProbeRecord)),
@@ -539,10 +539,10 @@ static void WriteSessionInfo(void) {
         @"startedUTC": started ?: @"",
         @"tracePrefix": [@"8bp_trace_" stringByAppendingString:gSessionStamp ?: @""],
         @"eventLog": EightBallV7EventFileName(),
-        @"controlMode": @"automatic-direct-pot-aim-calculation",
-        @"writeTarget": @"VisualGuide.guideAimAngle (guideAddress+0x28)",
+        @"controlMode": @"automatic-direct-pot-aim-and-r2-configurable-power",
+        @"writeTarget": @"VisualGuide.guideAimAngle (guideAddress+0x28) for v7 aim only, or VisualCue.mPower (cueAddress+0x3f0) for R2 power only; never both in one trial",
         @"defaultAllWritesDisabled": @YES,
-        @"send": @"Send the .bin trace files, session.json, and the matching 8bp_v7_events_*.jsonl.",
+        @"send": @"Send the .bin trace files, session.json, and the matching 8bp_v8_events_*.jsonl.",
     };
     NSError *error = nil;
     NSData *json = [NSJSONSerialization dataWithJSONObject:info options:NSJSONWritingPrettyPrinted error:&error];
