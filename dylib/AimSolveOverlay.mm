@@ -341,20 +341,6 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
     return YES;
 }
 
-// ---------------------------------------------------------------------------
-// Trial state machine. Main thread only, driven by the same 60 Hz timer that
-// snapshots the read-only trace. Calculation is performed live at the trigger;
-// no preview from an earlier sample can become the written heading.
-// ---------------------------------------------------------------------------
-
-@class EightBallV7Experiment;
-@class EightBallV7PanelController;
-
-static EightBallV7Experiment *gV7Experiment = nil;
-static EightBallV7PanelController *gV7PanelController = nil;
-static UIWindow *gV7OverlayWindow = nil;
-static int gV7InstallAttempts = 0;
-
 @interface EightBallV7Experiment : NSObject
 @property (nonatomic, assign) BOOL masterEnabled;
 @property (nonatomic, assign) BOOL aimTestEnabled;
