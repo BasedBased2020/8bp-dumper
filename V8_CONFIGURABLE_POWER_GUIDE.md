@@ -1,4 +1,4 @@
-# v8.0.0 - configurable power (R2 candidate)
+# v8.0.1 - configurable power (R2 candidate)
 
 **Status: implemented, host-tested, compiled and packaged; iOS device validation has not yet been supplied.** v7's automatic aim is retained, and the R2 configurable-power mode lives in the same overlay. They cannot be armed together. The older v7.0.1 delivery and its evidence are unchanged.
 
@@ -25,7 +25,9 @@ The game's shot transform rounds power to a `1/10000` grid, using nearest-intege
 
 ## Controls
 
-The draggable panel title is **8BP POWER + AIM**, version `v8.0.0`.
+The draggable panel title is **8BP POWER + AIM**, version `v8.0.1`.
+
+The panel is fixed at 320 points wide. Its header and live status are pinned; only the controls between them scroll vertically. The R2 controls and the shared Control shot toggle come first, with the retained v7 aim controls below. This replaces v8.0.0, whose wider, taller form extended beyond the landscape screen and hid the bottom status line. The v8.0.1 layout compiled natively; its appearance on the phone still needs a visual check.
 
 | Control | Effect |
 |---|---|
@@ -39,7 +41,7 @@ Aim and power target/mode controls remain idle-only. If an arm is refused or the
 
 ## What the new logs mean
 
-Probe version is `8.0.0`, product `EightBallDynamicProbe-v8-PowerAim`, event schema `5`. The event file is `8bp_v8_events_<stamp>.jsonl`; use it with the normal `8bp_trace_*.bin` and `session.json`. The raw binary format is unchanged (`8BPTRC04`, 3,944-byte records). The raw ring is sampled before the overlay, so the commit event's immediate `postWriteReadback` is the direct readback evidence for that write; later raw records should show the value the game retains.
+Probe version is `8.0.1`, product `EightBallDynamicProbe-v8.0.1-PowerAim`, event schema `5`. The event file is `8bp_v8_events_<stamp>.jsonl`; use it with the normal `8bp_trace_*.bin` and `session.json`. The raw binary format is unchanged (`8BPTRC04`, 3,944-byte records). `session_configured.panelLayout` records the v8.0.1 fixed-width pinned-status layout. The raw ring is sampled before the overlay, so the commit event's immediate `postWriteReadback` is the direct readback evidence for that write; later raw records should show the value the game retains.
 
 Power events (all carry a `powerTrialId` where applicable):
 
@@ -97,18 +99,18 @@ The older v6 trace is baseline observation, not an R2 trial. Its 11 natural burs
 
 ## Build verification
 
-Build provenance is commit **`ef50688ac4a7448290939583b23c9ad1ac6f155c`** on `main`. GitHub Actions [run `52166805824`](https://github.com/BasedBased2020/8bp-dumper/actions/runs/52166805824) succeeded on macOS 15.8.3 with Xcode 16.4 and iPhoneOS SDK 18.5.
+Build provenance is commit **`3abfe3d03680c32d3beeec9cfc19371b1b930ac4`** on `main`. GitHub Actions [run `52169448113`](https://github.com/BasedBased2020/8bp-dumper/actions/runs/52169448113) succeeded on macOS 15.8.3 with Xcode 16.4 and iPhoneOS SDK 18.5. This is the v8.0.0 single-write design from `ef50688` plus the panel layout fix; the R2 policy and rewrite paths are unchanged.
 
 | Check | Result |
 |---|---|
 | CI host solver suite, Apple Clang strict flags | **102 checks, 0 failures** |
 | CI R2 policy suite, Apple Clang strict flags | **146 checks, 0 failures** |
 | Native Compile arm64 iOS dylib step | **success** |
-| Dylib | Mach-O arm64 dynamic library, **263,424 bytes**, SHA-256 `fdb71c85f1910b93d8b6eb613d0be02e3da31a70c68d3c0882228235de2df475` |
+| Dylib | Mach-O arm64 dynamic library, **263,792 bytes**, SHA-256 `d337e71ab1ebe7f7d9fb30aad518c50c667f2486427f2c36c6920630cf715434` |
 | Loader | **51,440 bytes**, unchanged SHA-256 `94fe8ead493c7615df16c3c5ea7160ef9b715e434a43382414e5c6779ba38940` |
-| Unsigned IPA | **100,378,947 bytes**, SHA-256 `569cdbbdf3621f94e93456f59ec9b266c31b5a32a1e622b5f1886361b7ace746` |
+| Unsigned IPA | **100,379,989 bytes**, SHA-256 `fbd1fb84b184d62f993096385a3bd4475e97d9ea482b6e51b05384ec5e6d792a` |
 | Package integrity | zip CRC test ok; 3,542 entries; **3,541 unchanged**, only `Payload/pool.app/Frameworks/EightBallOffsetDump.dylib` replaced |
 | Source IPA | v4 unsigned, SHA-256 `cb5e87c25f8f8899e43d552a150963b298b25f3a790f71bb7a0144600716e947`, unchanged |
 | Device run of this build | **not yet performed; pending** |
 
-The signed property is `false`: the IPA is unsigned. The native artifact is archived under `8bp_build/artifact_v8_0_0_r2_power`, the IPA under `8bp_build/patched`, and the v7.0.1 dylib and IPA hashes were verified unchanged. Host tests validate policy and geometry; the successful Apple compile validates native syntax and linkage, not runtime behavior on iOS. Runtime evidence must come from a v8 device trace.
+The signed property is `false`: the IPA is unsigned. The v8.0.1 native artifact is archived under `8bp_build/artifact_v8_0_1_panel_fit`, the IPA under `8bp_build/patched`, and the v7.0.1 dylib and IPA hashes were verified unchanged. The earlier v8.0.0 artifact under `8bp_build/artifact_v8_0_0_r2_power` is kept unchanged as superseded. Host tests validate policy and geometry; the successful Apple compile validates native syntax and linkage, not runtime behavior on iOS. Runtime evidence must come from a v8 device trace.
