@@ -38,6 +38,11 @@ static void TestTargetSelection() {
         CHECK(std::isfinite(target));
         CHECK(target >= 0.35 && target <= 1.0);
         CHECK(target == static_cast<double>(p) / 100.0);
+        // The shot routine rounds power to 1/10000 with round-to-nearest
+        // (frinta) and writes it back. Every selectable percent is already on
+        // that grid, so the game's quantization must be the identity for it.
+        const double quantized = std::round(target * 10000.0) / 10000.0;
+        CHECK(quantized == target);
     }
     CHECK(RequestedPower(35) == 0.35);
     CHECK(RequestedPower(65) == 0.65);

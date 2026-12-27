@@ -1,10 +1,13 @@
-// v7 automatic direct-pot aim calculation for 8BP 56.36.1.
+// v8: R2 configurable power beside the retained v7 automatic direct-pot aim
+// for 8BP 56.36.1. This is the only translation unit allowed to write game
+// memory, and aim/power cannot be armed together.
 //
-// This is the only translation unit allowed to write game memory. The sole
-// target is VisualGuide+0x28 (guideAimAngle), only after the user arms a shot
-// and selects an object ball and pocket, and only on the first sample of a
-// local-player power pull. Invalid geometry or a blocked path writes nothing.
-// Every calculation and intervention is logged beside the unchanged v4 trace.
+// v7 aim: one VisualGuide+0x28 write on the first eligible power pull, after
+// solving the selected ball/pocket. Invalid geometry or a blocked path writes
+// nothing. R2 power: at most one VisualCue+0x3f0 write, only while the user is
+// still holding a stable power pull. It is never a correction loop. Every
+// calculation, intervention, readback and launch observation is logged beside
+// the unchanged v4 raw trace format.
 
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
