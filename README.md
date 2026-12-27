@@ -1,0 +1,191 @@
+# 8 Ball Pool iOS 56.36.1 — recovered offsets
+
+Target: `com.miniclip.8ballpoolmult` 56.36.1 (build 5385), decrypted arm64 Mach-O `pool`
+(82,954,064 bytes), image base `0x100000000`.
+
+**Status: static analysis only.** Nothing here has been compiled, signed, injected, or run on a
+device. The offsets below come from the binary's Objective-C metadata and arm64 disassembly.
+Live values at runtime are not yet verified.
+
+## What the binary actually is
+
+It is a native arm64 Objective-C++ / Cocos2d game, not Unity. There is no il2cpp metadata.
+The useful game state is a mix of Objective-C objects (`GameManager`, `Table`, `Ball`,
+`VisualCue`, ...) and plain C++ objects owned by them (`mVisualGuide`, `_ruleset`, ...).
+
+## Files
+
+| File | What it is |
+|---|---|
+| `objc_offsets.py` | Reproducible parser for the Mach-O chained-fixup ObjC metadata. |
+| `offsets_all.json` | All 8,869 classes: instance size plus each ivar's name, offset, size, full type encoding. |
+| `core_offsets.txt` | Readable layout of the 18 gameplay classes (the ones to read first). |
+| `dylib/OffsetDump.mm` | Untested Theos source that uses the runtime to dump these layouts and the live values. |
+| `dylib/Makefile`, `dylib/EightBallOffsetDump.plist` | Theos build files / bundle filter. |
+
+Re-run the parser:
+
+```powershell
+python objc_offsets.py "C:\path\to\pool" --json offsets_all.json --core core_offsets.txt
+```
+
+Offsets in the report are **instance-relative byte offsets**: add them to the object pointer.
+They are not virtual addresses, and they are not file offsets.
+
+## Getting the live objects
+
+`GameManager` has a class method `+sharedGameManager` (also `+isGameManagerInitialized`,
+`+releaseSharedGameManager`). No other lookup is needed.
+
+```objc
+id gm = ((id (*)(id, SEL))objc_msgSend)((id)objc_getClass("GameManager"),
+                                        sel_registerName("sharedGameManager"));
+```
+
+The pointer fields below are non-owning reads; the owning objects keep them alive.
+
+## Actionable offsets
+
+### GameManager (instance size `0x9c8`)
+
+| Offset | Type | Field |
+|---|---|---|
+| `+0x430` | `Table *` | `mTable` |
+| `+0x470` | `double` (`MCNumber`) | `_aimAngleBackup` |
+| `+0x500` | `VisualCue *` | `mVisualCue` |
+| `+0x508` | `VisualCueWide *` | `mVisualCueWide` |
+| `+0x510` | `VisualEnglishControl *` | `mVisualEnglishControl` |
+| `+0x518` | `VisualCueBallControl *` | `mVisualCueBallControl` |
+| `+0x558` | `PoolPlayer *` | `mPlayer` |
+| `+0x560` | `PoolPlayer *` | `mOpponent` |
+| `+0x568` | `uint32_t` | `_gameGeneration` |
+| `+0x7b0` | `bool` | `mHideGuidelinesMode` |
+
+### VisualCue (instance size `0x720`)
+
+| Offset | Type | Field |
+|---|---|---|
+| `+0x3e0` | `Table *` | `mTable` |
+| `+0x3e8` | `void *` (C++ `VisualGuide *`) | `mVisualGuide` |
+| `+0x3f0` | `double` (`MCNumber.mValue`) | `mPower` |
+| `+0x3ff` | `bool` | `mEnabled` |
+| `+0x401` | `bool` | `_powerControlActive` |
+| `+0x458` | `double` (`MCNumber`) | `mCurrentPowerOffset` |
+| `+0x4b0` | `double` (`MCNumber`) | `mMaxAngleForPowerMode` |
+| `+0x4b8` | `double` (`MCNumber`) | `mMaxCuePowerOffset` |
+| `+0x4d8` | `double` (`MCNumber`) | `mAngleSpeedMultiplier` |
+| `+0x688` | `double` (`MCNumber`) | `mCurrentAngleMultiplier` |
+| `+0x690` | `bool` | `mHideGuidelinesMode` |
+| `+0x718` | `MCDrawObject *` | `mDrawObject` |
+
+`MCNumber` is a struct with one `double mValue` at offset 0, so the double lives directly at
+the ivar offset.
+
+**Aim angle.** It is not an ObjC ivar of `VisualCue`; it lives in the C++ `VisualGuide`:
+
+```
+VisualGuide *vg = *(VisualGuide **)((char *)visualCue + 0x3e8);
+double angle   = *(double *)((char *)vg + 0x28);
+```
+
+Evidence from the arm64 code:
+
+```
+-[VisualCue aimAngle]            ; returns {MCNumber=d}
+    ldr x0, [x0, x9]             ; x9 = [fast-ivar-offset slot 0x630] = 0x3e8 -> mVisualGuide
+    b   0x1001ad204
+  0x1001ad204: ldr d0, [x0, #0x28] ; str d0, [x8] (sret) ; ret
+
+-[VisualCue setAimAngle:]        ; argument {MCNumber=d}
+    ... ldr x0, [x0, mVisualGuide] ; ldr d0, [x2] ; str d0, [sp,#8]
+    bl  0x1001ad210               ; stores the double at guide+0x28, then may animate
+```
+
+**Power.** `-[VisualCue power]` reads `[self + 0x3f0]`. `-[VisualCue setPower:]` clamps the input
+to the range from constants at `0x104a88420`/`0x104a88428`, stores it at `+0x3f0`, then recomputes
+`mCurrentPowerOffset` (`+0x458`) as `mPower * mMaxCuePowerOffset` (`+0x4b8`). A raw write to
+`+0x3f0` bypasses that bookkeeping.
+
+The other double at `VisualGuide+0x48` was observed but its role is not confirmed.
+
+### Ball (instance size `0xbd`)
+
+`Ball._physicsProperties` starts at `Ball+0x20` and is an 80-byte struct. Its field layout is
+taken from the full Objective-C type encoding
+`{BallPhysicsProperties="position"{?="x"{MCNumber="mValue"d}"y"{MCNumber="mValue"d}}"velocity"{...}...}`:
+
+| Offset from Ball | Field |
+|---|---|
+| `+0x20` | `position.x` (double) |
+| `+0x28` | `position.y` |
+| `+0x30` | `velocity.x` |
+| `+0x38` | `velocity.y` |
+| `+0x40` | `radius` |
+| `+0x48` | `spin.x` |
+| `+0x50` | `spin.y` |
+| `+0x58` | `spin.z` |
+| `+0x60` | `mass` |
+| `+0x68` | `volume` |
+| `+0xa8` | `classification` (int) |
+| `+0xac` | `state` (int) |
+| `+0xb0` | `number` (uint32_t) |
+
+### Table (instance size `0x7c0`)
+
+| Offset | Type | Field |
+|---|---|---|
+| `+0x408` | 64-byte struct | `_frictionProperties` |
+| `+0x478` | `void *` | `_ruleset` (C++ object) |
+| `+0x498` | `NSArray *` | `mBalls` (array of `Ball *`) |
+| `+0x4a0` | `NSMutableArray *` | `mBallsPotted` |
+| `+0x4d8` | `TableCollisionEvent *` | `mBallBallCollisionEvent` |
+| `+0x4e0` | `TableCollisionEvent *` | `mBallCushionCollisionEvent` |
+| `+0x4e8` | 232-byte struct | `_shotResults` |
+| `+0x5d0` | 32-byte `MCRect` | `mTableCollisionBounds` |
+| `+0x5f0` | 32-byte `MCRect` | `mReSpotBounds` |
+| `+0x618` | 16-byte `CGPoint` | `mVisualTableOrigin` |
+| `+0x7b8` | `double` (`MCNumber`) | `_combinedBallRadiusSquared` |
+
+`MCRect` = `{ origin { x: MCNumber, y: MCNumber }, size { width: MCNumber, height: MCNumber } }`.
+`_frictionProperties` begins with seven `MCNumber` doubles (sliding, rolling, spinning, etc.)
+and ends with a `Table *` at `Table+0x440`.
+
+### Other dumped classes
+
+`core_offsets.txt` has the full lists for `VisualCueWide`, `VisualCueBallControl`,
+`VisualEnglishControl`, `BallManager`, `PoolPlayer`, `LocalPoolPlayer`, `RemotePoolPlayer`,
+`GameControls`, `TablePocket`, `TableBallEvent`, `TableCollisionEvent`, `AimEvent`,
+`AimModeDelayedInputAction`, and `GameHUD`.
+
+A few that matter:
+
+- `VisualCueWide`: one ivar, `_visualGuide` at `+0x3f0` (another C++ guide pointer).
+- `VisualEnglishControl`: `mEnglish` (two doubles) at `+0x3f8`; `mSpinLevel` at `+0x468`.
+- `BallManager`: `_balls` (`NSMutableDictionary`) at `+0x8`.
+- `TableBallEvent`: `mBall` at `+0x10`, `mValue` at `+0x18`.
+- `TableCollisionEvent`: `_collisions` (`vector<shared_ptr<Collision>>`) at `+0x10`.
+
+## What is not solved
+
+- **Guideline length.** The guideline shader uniform is `u_guidelineLength`. Its value is computed
+  inside the C++ guide's draw path at `0x1001aed38` from geometry and several scale/time inputs,
+  then uploaded with `bl 0x10178eb24`. It is not a plain ivar on `VisualCue`. A "long guideline"
+  hack needs more work there (hook/patch the computed float or the C++ routine).
+- **Shot path.** We confirmed the values the UI reads/writes (`aimAngle`, `power`, ball physics).
+  We did not trace whether a raw write to `VisualGuide+0x28` or `Ball+0x20` survives into the
+  actual shot simulation and network send.
+- **On-device loading.** No dylib was built or tested. Stock iOS will not load an injected,
+  unsigned dylib into an App Store app; that requires a working re-sign/injection path for the
+  device. This workspace has no macOS SDK, clang, or Theos.
+- Earlier claims of `OffsetDump.c`, `offset_config.txt`, or `build.sh` existing were wrong; they
+  are not in this workspace. The files listed above are the real output.
+
+## Runtime dumper
+
+`dylib/OffsetDump.mm` is a Theos tweak source. At process start it writes
+`8bp_static_offsets.txt` (layouts read from the device runtime) and every second overwrites
+`8bp_live.txt` with a snapshot: GameManager pointers, `mPower`, the C++ aim angle, and every
+ball's physics fields. Output goes to `<sandbox>/Documents/8bp_dump/` and
+`<sandbox>/tmp/8bp_dump/`; paths are also logged under `[8bp-dump]`.
+
+Build on a Mac with Theos: `cd dylib && make`. The source has not been compiled anywhere.

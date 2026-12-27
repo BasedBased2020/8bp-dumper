@@ -1,0 +1,25 @@
+name: Build 8BP offset dumper
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show Xcode toolchain
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+
+      - name: Compile arm64 iOS dylib
+        run: bash dylib/build_macos.sh
+
+      - name: Upload dylib
+        uses: actions/upload-artifact@v4
+        with:
+          name: EightBallOffsetDump
+          path: dylib/EightBallOffsetDump.dylib
+          if-no-files-found: error

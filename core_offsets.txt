@@ -1,0 +1,540 @@
+8 Ball Pool iOS 56.36.1 - Objective-C class layouts
+Source: decrypted arm64 Mach-O 'pool', image base 0x100000000
+Offsets are instance-relative. Add them to the object pointer.
+
+=== GameManager  instanceSize=2504 (0x9c8)  ivars=187 ===
+  +0x3f8   8     _cacher                                        ^{GameManagerCacher=@}
+  +0x400   24    _opponentCueData                               {OpponentSelectedCueData="cueId"i"cueLevel"i"cueStats"{CueStatsWithBonus="_power"I"_spin"I"_aim"I"_time"I}}
+  +0x418   8     _stateManager                                  @"MCMenuStateManager"
+  +0x420   8     _pendingStateList                              @"NSMutableArray"
+  +0x428   8     _rules                                         ^v
+  +0x430   8     mTable                                         @"Table"
+  +0x438   40    _ballsBackupMap                                {unordered_map<unsigned int, BallRewindDataDTO, std::hash<unsigned int>, std::equal_to<unsigned int>, std::allocator<std::pair<const unsigne
+  +0x460   1     mBallInHandStateBackup                         B
+  +0x464   4     mPlayerClassificationBackup                    i
+  +0x468   4     mOpponentClassificationBackup                  i
+  +0x46c   4     mRuleStateBackup                               i
+  +0x470   8     _aimAngleBackup                                {MCNumber="mValue"d}
+  +0x478   4     _teamAssigmentBallsHighlightState              i
+  +0x480   32    _ballsHighlightDeactivatedEventHandler         {EventWrapper="_id"Q"_event"{basic_string<char, std::char_traits<char>, std::allocator<char>>=""{?="__rep_"(__rep="__s"{__short="__data_"[23
+  +0x4a0   32    _boxOpeningFailureEventHandler                 {EventWrapper="_id"Q"_event"{basic_string<char, std::char_traits<char>, std::allocator<char>>=""{?="__rep_"(__rep="__s"{__short="__data_"[23
+  +0x4c0   32    _creatorModeMovingRemovableBallEventHandler    {EventWrapper="_id"Q"_event"{basic_string<char, std::char_traits<char>, std::allocator<char>>=""{?="__rep_"(__rep="__s"{__short="__data_"[23
+  +0x4e0   32    _creatorModeRemovingBallEventHandler           {EventWrapper="_id"Q"_event"{basic_string<char, std::char_traits<char>, std::allocator<char>>=""{?="__rep_"(__rep="__s"{__short="__data_"[23
+  +0x500   8     mVisualCue                                     @"VisualCue"
+  +0x508   8     _visualCueWide                                 @"VisualCueWide"
+  +0x510   8     mVisualEnglishControl                          @"VisualEnglishControl"
+  +0x518   8     mVisualCueBallControl                          @"VisualCueBallControl"
+  +0x520   8     mVisualEnglishControlBackground                @"CCSprite"
+  +0x528   8     mGameHUD                                       @"GameHUD"
+  +0x530   8     mBallsPottedPopup                              @"BallsPottedPopUp"
+  +0x538   4     _previousState                                 i
+  +0x540   8     _statesNode                                    @"CCNode"
+  +0x548   1     isInitialized                                  B
+  +0x550   8     mStateManager                                  @"StateManager"
+  +0x558   8     mPlayer                                        @"PoolPlayer"
+  +0x560   8     mOpponent                                      @"PoolPlayer"
+  +0x568   4     _gameGeneration                                I
+  +0x56c   1     _hasStartedMenuState                           B
+  +0x56d   1     _isMovingTargets                               B
+  +0x56e   1     _preserveMatchStateOnReload                    B
+  +0x570   16    _lastLayoutSafeAreaSize                        {CGSize="width"d"height"d}
+  +0x580   8     mCurrentTouches                                @"NSMutableArray"
+  +0x588   8     mNumCurrentTouches                             Q
+  +0x590   4     _inARowPottedBalls                             I
+  +0x594   4     _pottedState                                   i
+  +0x598   4     _numberOfpottedBalls                           I
+  +0x59c   1     mStartAim                                      B
+  +0x5a0   8     mPreviousAngle                                 {MCNumber="mValue"d}
+  +0x5a8   8     mMenu                                          @"CCMenuInputForwarder"
+  +0x5b0   8     mChatButton                                    @"CCMenuItem"
+  +0x5b8   8     _chatButtonDisabled                            @"CCSprite"
+  +0x5c0   8     mChatBubblePlayer                              @"IngameChatBubble"
+  +0x5c8   8     mChatBubbleOpponent                            @"IngameChatBubble"
+  +0x5d0   8     mPendentOpponentChatMessageId                  @
+  +0x5d8   1     _isPendingOpponentMessageFree                  B
+  +0x5e0   8     mBackgroundShadowSprite                        @"CCSprite"
+  +0x5e8   1     _backgroundShadowTargetOpacity                 C
+  +0x5f0   8     _tutorialController                            @"GameplayTutorial"
+  +0x5f8   8     _goldenShotHeader                              @"GoldenShotHeaderNode"
+  +0x600   4     _goldenShotTableType                           i
+  +0x604   4     _luckyShotsTaken                               I
+  +0x608   1     mVisualCueInputWasActive                       B
+  +0x609   1     mVisualEnglishControlIsActive                  B
+  +0x60a   1     mVisualCueBallControlInputWasActive            B
+  +0x60b   1     mVisualCueBallControlInputIsActive             B
+  +0x60c   1     mWasAnimatingCueBall                           B
+  +0x60d   1     mBallInHandFirstDeactivation                   B
+  +0x610   4     mQuickFirePreviousState                        i
+  +0x618   8     mQuickFireUITime                               d
+  +0x620   1     _gameClockPausedForWindowResize                B
+  +0x624   4     mGameMode                                      i
+  +0x628   8     _matchId                                       @"NSString"
+  +0x630   8     mTierID                                        @"NSNumber"
+  +0x638   24    _tierCode                                      {basic_string<char, std::char_traits<char>, std::allocator<char>>=""{?="__rep_"(__rep="__s"{__short="__data_"[23c]"__size_"b7"__is_long_"b1}
+  +0x650   4     _tournamentRound                               i
+  +0x654   4     mPlayerWins                                    I
+  +0x658   4     mOpponentWins                                  I
+  +0x65c   4     mAllInPot                                      I
+  +0x660   8     _tournamentPot                                 {optional<unsigned int>=""(?="__null_state_"c"__val_"I)"__engaged_"B}
+  +0x668   8     _tournamentRunnerUpPot                         {optional<unsigned int>=""(?="__null_state_"c"__val_"I)"__engaged_"B}
+  +0x670   4     _serverPot                                     I
+  +0x674   4     mPlayerWinStreak                               I
+  +0x678   4     mOpponentWinStreak                             I
+  +0x680   8     mCurrentTurnDuration                           d
+  +0x688   8     _turnStartServerTimestamp                      q
+  +0x690   16    _playerGameTime                                {GameTimeSnapshot="serverTimestamp"q"remaining"d}
+  +0x6a0   16    _opponentGameTime                              {GameTimeSnapshot="serverTimestamp"q"remaining"d}
+  +0x6b0   1     mPlayerTurnTimeFinished                        B
+  +0x6b4   4     mCurrentShotId                                 I
+  +0x6b8   1     mAnimationDoneSent                             B
+  +0x6b9   1     _changedTurn                                   B
+  +0x6c0   8     mAimEventQueueFlushTimeAccum                   d
+  +0x6c8   8     mAimEventQueue                                 @"NSMutableArray"
+  +0x6d0   8     mFeedbackMessageList                           @"NSMutableArray"
+  +0x6d8   8     mFeedbackMessageToRemoveList                   @"NSMutableArray"
+  +0x6e0   8     mFoulPopUp                                     @"FoulPopUp"
+  +0x6e8   8     mAchievementPopUp                              @"AchievementPopUp"
+  +0x6f0   8     mMessagePopUp                                  @"IconTextPopUp"
+  +0x6f8   8     mAutoRechargePopUp                             @"AutoRechargePopUp"
+  +0x700   8     mPopUpQueue                                    @"NSMutableArray"
+  +0x708   8     mCuesToIgnoreOnOutOfCharge                     @"NSMutableArray"
+  +0x710   8     mOpponentCueList                               @"NSMutableArray"
+  +0x718   8     mCueListToShow                                 @"NSArray"
+  +0x720   4     mSelectedCueIdToShow                           i
+  +0x728   8     mOpponentAchievementList                       @"NSMutableArray"
+  +0x730   4     mFingerAnimationStartPoint                     f
+  +0x734   4     mFingerAnimationEndPoint                       f
+  +0x738   8     mLastPlayer                                    @"PoolPlayer"
+  +0x740   4     mPlayersTurnNumber                             I
+  +0x744   4     mOpponentTurnNumber                            I
+  +0x748   4     _numMatchesPlayed                              I
+  +0x750   8     mTimeToShowNotRespondingMessage                d
+  +0x758   8     mTimeToPingServer                              d
+  +0x760   1     mServerPinged                                  B
+  +0x768   8     mFadeSprite                                    @"CCSprite"
+  +0x770   8     mBackgroundFrame                               @"MCFramedSprite"
+  +0x778   8     mBackgroundBlocks                              @"NSMutableArray"
+  +0x780   1     mLoaded                                        B
+  +0x781   1     _hasPendingUserInfoDuringReconnect             B
+  +0x788   8     mAppStoreWarningPopUp                          @"AppStoreWarningPopup"
+  +0x790   1     mIsChallenge                                   B
+  +0x798   8     mPocketNominationButtons                       @"NSMutableArray"
+  +0x7a0   8     mPocketNominationButtonCallbacks               @"NSMutableArray"
+  +0x7a8   8     mPocketNominationMaxDistances                  @"NSMutableArray"
+  +0x7b0   1     mHideGuidelinesMode                            B
+  +0x7b8   8     mStoredTurnTime                                d
+  +0x7c0   8     mStoredPlayerRemainingTurnTime                 d
+  +0x7c8   8     mStoredOpponentRemainingTurnTime               d
+  +0x7d0   8     mStoredPlayerTime                              d
+  +0x7d8   8     mStoredOpponentTime                            d
+  +0x7e0   8     mStoredMultiplierBalls                         @"NSArray"
+  +0x7e8   1     mWinnerFeedbackEffectActive                    B
+  +0x7e9   1     mSolidsFeedbackEffectActive                    B
+  +0x7ea   1     mStripesFeedbackEffectActive                   B
+  +0x7eb   1     mWasShowingQuickFireHelpPopup                  B
+  +0x7ec   1     mWasShowingQuickFireStartPopup                 B
+  +0x7ed   1     mWasShowingQuickFireGameOverPopup              B
+  +0x7f0   4     mQuickFireShotsMade                            I
+  +0x7f4   4     mQuickFireBallsPotted                          I
+  +0x7f8   4     mQuickFireAccuracy                             f
+  +0x7fc   4     mQuickFireLongestStreak                        I
+  +0x800   8     mQuickFireAimTimePerShot                       d
+  +0x808   8     mQuickFireTotalTimePlayed                      d
+  +0x810   4     mQuickFireRackReached                          I
+  +0x814   4     mQuickFireScore                                f
+  +0x818   4     mQuickFireHighScore                            f
+  +0x81c   1     mQuickFireShowHighScoreBadge                   B
+  +0x81d   1     mWasShowingHotSeatGameOverPopup                B
+  +0x81e   1     mLostTurnWhileShowingPopup                     B
+  +0x81f   1     mHasEnteredPlayerTurn                          B
+  +0x820   1     mDelayedOutOfChargeSlider                      B
+  +0x824   4     mDelayedOutOfChargeSliderCueId                 i
+  +0x828   1     mDelayedAutoRechargePopUp                      B
+  +0x82c   4     mDelayedCueAutoRechargeId                      i
+  +0x830   80    mDelayedUserInfoUpdate                         {user_info_update="_vptr$MessageLite"^^?"_unknown_fields_"{basic_string<char, std::char_traits<char>, std::allocator<char>>=""{?="__rep_"(__
+  +0x880   1     mHasDelayedUserInfoUpdate                      B
+  +0x881   1     mIsTutorialPopup                               B
+  +0x888   8     mMenuOutOfChargeSlider                         @"MenuOutOfChargeSlider"
+  +0x890   1     _wasCushionMsgDisplayed                        B
+  +0x891   1     _wasOpponentCushionMsgDisplayed                B
+  +0x892   1     _forceClearBalls                               B
+  +0x894   4     _forceNominatePocketMode                       i
+  +0x898   4     _forceTableState                               i
+  +0x89c   4     _hudHeight                                     f
+  +0x8a0   4     _objectBallHighlightType                       i
+  +0x8a4   1     _shouldShowWrongAim                            B
+  +0x8a8   4     _wrongAimTime                                  f
+  +0x8ac   1     _shouldShowTeamAssignmentMessage               B
+  +0x8b0   4     _betId                                         i
+  +0x8b4   1     _isBetSelectionGame                            B
+  +0x8b8   8     _freeChatIsYourTurnLabel                       @"MCAdjustableLabelTTF"
+  +0x8c0   8     _inputBlocker                                  @"InputBlocker"
+  +0x8c8   8     _fineTuningRuler                               @"FineTuningRuler"
+  +0x8d0   40    _hasPlayedMatchByTierSelector                  {unordered_map<std::string, bool, std::hash<std::string>, std::equal_to<std::string>, std::allocator<std::pair<const std::string, bool>>>="_
+  +0x8f8   24    _cuesUsedInShots                               {Vector="__begin_"^{Value}"__end_"^{Value}""{?="__cap_"^{Value}}}
+  +0x910   1     _shouldValidateMatchInfoRecoveryData           B
+  +0x911   1     _storedMatchInfoMismatch                       B
+  +0x914   32    _shotMismatchContext                           {ShotMismatchContext="windowResizesInMatch"I"windowResizesInShot"I"reconnectsInMatch"I"reconnectsInShot"I"matchEnteredByRecovery"B"correctio
+  +0x934   1     _isAddingBall                                  B
+  +0x935   1     _spectatorMode                                 B
+  +0x938   8     _spectatingMessagePopup                        @"IconTextPopUp"
+  +0x940   24    _player1CueData                                {OpponentSelectedCueData="cueId"i"cueLevel"i"cueStats"{CueStatsWithBonus="_power"I"_spin"I"_aim"I"_time"I}}
+  +0x958   8     _spectatorChatButtonMenu                       @"CCHybridMenu"
+  +0x960   8     _spectatorInfoButtonMenu                       @"CCHybridMenu"
+  +0x968   8     _spectatorInfoButton                           @"SpectatorInfoButton"
+  +0x970   8     _spectatorChatButton                           @"ChannelChatButton"
+  +0x978   16    _spectatorInfoButtonWrapper                    {shared_ptr<ObjCWrapper>="__ptr_"^{ObjCWrapper}"__cntrl_"^{__shared_weak_count}}
+  +0x988   16    _spectatorChatButtonWrapper                    {shared_ptr<ObjCWrapper>="__ptr_"^{ObjCWrapper}"__cntrl_"^{__shared_weak_count}}
+  +0x998   24    _spectatorChannelChatId                        {basic_string<char, std::char_traits<char>, std::allocator<char>>=""{?="__rep_"(__rep="__s"{__short="__data_"[23c]"__size_"b7"__is_long_"b1}
+  +0x9b0   1     _wasSpectatingWhenTournamentEnded              B
+  +0x9b8   8     _spectatorShotStartTimestamp                   q
+  +0x9c0   1     _shouldSyncSpectatorShotAnimation              B
+  +0x9c4   4     _spectatorJoinObserverId                       I
+
+=== VisualCue  instanceSize=1824 (0x720)  ivars=98 ===
+  +0x3e0   8     mTable                                         @"Table"
+  +0x3e8   8     mVisualGuide                                   ^v
+  +0x3f0   8     mPower                                         {MCNumber="mValue"d}
+  +0x3f8   4     _touchesWith0AngleDistance                     i
+  +0x3fc   1     mPowerMode                                     B
+  +0x3fd   1     mAngleSliderLeftMode                           B
+  +0x3fe   1     mAngleSliderRightMode                          B
+  +0x3ff   1     mEnabled                                       B
+  +0x400   1     mInputActive                                   B
+  +0x401   1     _powerControlActive                            B
+  +0x402   1     mGhostMode                                     B
+  +0x403   1     mPowerSliderCancelEnabled                      B
+  +0x404   1     mInputStart                                    B
+  +0x405   1     _aimEnabled                                    B
+  +0x406   1     _firstTouchMoveDelayed                         B
+  +0x407   1     mFirstTouchMove                                B
+  +0x408   1     _filteredFirstInput                            B
+  +0x409   1     mWaitingForMode                                B
+  +0x410   16    mWaitingModeStartPoint                         {?="x"{MCNumber="mValue"d}"y"{MCNumber="mValue"d}}
+  +0x420   16    mInitialTouchPointInPowerBar                   {?="x"{MCNumber="mValue"d}"y"{MCNumber="mValue"d}}
+  +0x430   16    mPreviousTouchPoint                            {?="x"{MCNumber="mValue"d}"y"{MCNumber="mValue"d}}
+  +0x440   16    mPowerVector                                   {?="x"{MCNumber="mValue"d}"y"{MCNumber="mValue"d}}
+  +0x450   8     mPreviousAngle                                 {MCNumber="mValue"d}
+  +0x458   8     mCurrentPowerOffset                            {MCNumber="mValue"d}
+  +0x460   1     mPowerSliderVisible                            B
+  +0x468   16    mPowerSliderInputStartBottomLeft               {CGPoint="x"d"y"d}
+  +0x478   16    mPowerSliderInputStartTopRight                 {CGPoint="x"d"y"d}
+  +0x488   16    mPowerSliderInputCancelBottomLeft              {CGPoint="x"d"y"d}
+  +0x498   16    mPowerSliderInputCancelTopRight                {CGPoint="x"d"y"d}
+  +0x4a8   4     mControlMode                                   i
+  +0x4b0   8     mMaxAngleForPowerMode                          {MCNumber="mValue"d}
+  +0x4b8   8     mMaxCuePowerOffset                             {MCNumber="mValue"d}
+  +0x4c0   8     mDistanceFromTip                               {MCNumber="mValue"d}
+  +0x4c8   8     mMinDistanceForDecisionSQ                      {MCNumber="mValue"d}
+  +0x4d0   8     mInputActionDelay                              {MCNumber="mValue"d}
+  +0x4d8   8     mAngleSpeedMultiplier                          {MCNumber="mValue"d}
+  +0x4e0   8     mAngleSpeedOnBallMultiplier                    {MCNumber="mValue"d}
+  +0x4e8   1     mConstantAngleSpeedEnabled                     B
+  +0x4f0   8     mConstantAngleSpeedFactor                      {MCNumber="mValue"d}
+  +0x4f8   1     mStartAimAtInputPoint                          B
+  +0x500   8     mAngleSpeedModifierNeutralDistance             {MCNumber="mValue"d}
+  +0x508   8     mAngleSpeedModifierNeutralLength               {MCNumber="mValue"d}
+  +0x510   8     mAngleSpeedModifierMaxDistance                 {MCNumber="mValue"d}
+  +0x518   8     mAngleSpeedModifierNeutralDistances            {MCNumber="mValue"d}
+  +0x520   8     mAngleSpeedModifierLargerDistances             {MCNumber="mValue"d}
+  +0x528   8     mAngleSpeedModifierSmallerDistances            {MCNumber="mValue"d}
+  +0x530   8     mAngleSpeedModifierLargeSwipe                  {MCNumber="mValue"d}
+  +0x538   8     mAngleSpeedModifierLargeSwipeDistance          {MCNumber="mValue"d}
+  +0x540   1     mAngleSpeedModifierLargerDistancesInterpolationEnabled B
+  +0x541   1     mAngleSpeedModifierSmallerDistancesInterpolationEnabled B
+  +0x542   1     mAngleSpeedModifierUseAimDistanceEnabled       B
+  +0x543   1     mAngleSpeedModifierEnabled                     B
+  +0x544   1     mDrawMultiplierRanges                          B
+  +0x548   8     _cueWidget                                     @"CueWidget"
+  +0x550   8     _powerBarView                                  @"GamePowerBarView<FTUEHighlightNodeProtocol>"
+  +0x558   1     mTargetOpacity                                 C
+  +0x560   8     mCurrentTouches                                @"NSMutableArray"
+  +0x568   8     mNumCurrentTouches                             Q
+  +0x570   1     mTouchesMovedOnce                              B
+  +0x578   8     mDelayedInputActions                           @"NSMutableArray"
+  +0x580   8     mDelayedInputActionsToDelete                   @"NSMutableArray"
+  +0x588   8     mTimeStampCounter                              {MCNumber="mValue"d}
+  +0x590   1     mInputInDirectionOfBall                        B
+  +0x598   8     mPreviousDirection                             {MCNumber="mValue"d}
+  +0x5a0   24    mPreviousInputDirectionSamplingList            {vector<MCNumber, std::allocator<MCNumber>>="__begin_"^{MCNumber}"__end_"^{MCNumber}""{?="__cap_"^{MCNumber}}}
+  +0x5b8   1     mKeepPreviousDirectionOnInverseDirectionOfBall B
+  +0x5c0   16    mDirectionOfBallVector                         {?="x"{MCNumber="mValue"d}"y"{MCNumber="mValue"d}}
+  +0x5d0   16    mDirectionOfBallLeftLimitPoint                 {?="x"{MCNumber="mValue"d}"y"{MCNumber="mValue"d}}
+  +0x5e0   16    mDirectionOfBallRightLimitPoint                {?="x"{MCNumber="mValue"d}"y"{MCNumber="mValue"d}}
+  +0x5f0   16    mDirectionOfBallRotationPoint                  {?="x"{MCNumber="mValue"d}"y"{MCNumber="mValue"d}}
+  +0x600   24    mDirectionOfBallSamplingPointList              {vector<MCNumberPoint, std::allocator<MCNumberPoint>>="__begin_"^{?}"__end_"^{?}""{?="__cap_"^{?}}}
+  +0x618   1     mDrawInputInDirectionOfBall                    B
+  +0x619   1     mDrawPowerSliderAreas                          B
+  +0x620   8     mAimAngleChangedCallback                       @"Callback"
+  +0x628   8     mPowerChangedCallback                          @"Callback"
+  +0x630   8     mAnimateAimAngleTime                           {MCNumber="mValue"d}
+  +0x638   8     mAnimateAimAngleSpeed                          {MCNumber="mValue"d}
+  +0x640   8     mAnimateAimAngleTarget                         {MCNumber="mValue"d}
+  +0x648   8     mAnimatePowerTime                              {MCNumber="mValue"d}
+  +0x650   8     mAnimatePowerSpeed                             {MCNumber="mValue"d}
+  +0x658   8     mAnimatePowerTarget                            {MCNumber="mValue"d}
+  +0x660   8     mUserSensitivity                               {MCNumber="mValue"d}
+  +0x668   8     mTapToAimRemainingTime                         d
+  +0x670   1     mWaitingForTapToAim                            B
+  +0x678   16    mStartTouchPoint                               {?="x"{MCNumber="mValue"d}"y"{MCNumber="mValue"d}}
+  +0x688   8     mCurrentAngleMultiplier                        {MCNumber="mValue"d}
+  +0x690   1     mHideGuidelinesMode                            B
+  +0x694   4     mMouseEventId                                  I
+  +0x698   16    _visiblePosition                               {CGPoint="x"d"y"d}
+  +0x6a8   16    _hiddenPosition                                {CGPoint="x"d"y"d}
+  +0x6b8   4     _visibleScaleX                                 f
+  +0x6bc   4     _visibleScaleY                                 f
+  +0x6c0   4     _visibleRotation                               f
+  +0x6c8   32    _startArea                                     {CGRect="origin"{CGPoint="x"d"y"d}"size"{CGSize="width"d"height"d}}
+  +0x6e8   32    _cancelArea                                    {CGRect="origin"{CGPoint="x"d"y"d}"size"{CGSize="width"d"height"d}}
+  +0x708   8     _xHorizontalOffset                             d
+  +0x710   1     _horizontalOffsetSet                           B
+  +0x718   8     mDrawObject                                    @"MCDrawObject"
+
+=== VisualCueWide  instanceSize=1016 (0x3f8)  ivars=1 ===
+  +0x3f0   8     _visualGuide                                   ^v
+
+=== VisualCueBallControl  instanceSize=1120 (0x460)  ivars=17 ===
+  +0x3e0   8     mTable                                         @"Table"
+  +0x3e8   8     mBall                                          @"Ball"
+  +0x3f0   4     _lastBigBallNumber                             I
+  +0x3f4   1     mEnabled                                       B
+  +0x3f5   1     mInputActive                                   B
+  +0x3f6   1     mInputStart                                    B
+  +0x3f7   1     mGhostMode                                     B
+  +0x3f8   8     mHandSprite                                    @"CCSprite"
+  +0x400   8     _bigBallSprite                                 @"CCSprite"
+  +0x408   8     mCurrentTouches                                @"NSMutableArray"
+  +0x410   8     mNumCurrentTouches                             Q
+  +0x418   8     mCueBallPositionChangedCallback                @"Callback"
+  +0x420   8     mCueBallPositionFinishedAnimationCallback      @"Callback"
+  +0x428   8     mAnimateCueBallPositionTime                    {MCNumber="mValue"d}
+  +0x430   16    mAnimateCueBallPositionSpeed                   {?="x"{MCNumber="mValue"d}"y"{MCNumber="mValue"d}}
+  +0x440   16    mAnimateCueBallPositionTarget                  {?="x"{MCNumber="mValue"d}"y"{MCNumber="mValue"d}}
+  +0x450   16    mCurrentCueBallAnimationPosition               {?="x"{MCNumber="mValue"d}"y"{MCNumber="mValue"d}}
+
+=== VisualEnglishControl  instanceSize=1176 (0x498)  ivars=22 ===
+  +0x3ec   1     mEnabled                                       B
+  +0x3ed   1     mInputActive                                   B
+  +0x3ee   1     mGhostMode                                     B
+  +0x3ef   1     mInputStart                                    B
+  +0x3f0   1     mEnteredInputArea                              B
+  +0x3f8   16    mEnglish                                       {?="x"{MCNumber="mValue"d}"y"{MCNumber="mValue"d}}
+  +0x408   8     mInputRadius                                   {MCNumber="mValue"d}
+  +0x410   8     mDefaultInputRadius                            {MCNumber="mValue"d}
+  +0x418   8     mReducedInputRadius                            {MCNumber="mValue"d}
+  +0x420   16    mCueBallSize                                   {CGSize="width"d"height"d}
+  +0x430   8     mSpinStatsBar                                  @"CueWithPowersStats"
+  +0x438   8     mCueBallSprite                                 @"CCSprite"
+  +0x440   8     mEnglishGuideSprite                            @"CCSprite"
+  +0x448   8     mCueBallReducedEnglishBoundary                 @"CCSprite"
+  +0x450   8     mCurrentTouches                                @"NSMutableArray"
+  +0x458   8     mNumCurrentTouches                             Q
+  +0x460   8     mEnglishChangedCallback                        @"Callback"
+  +0x468   4     mSpinLevel                                     I
+  +0x46c   4     mCueCollectionRank                             I
+  +0x470   8     mAnimateEnglishTime                            {MCNumber="mValue"d}
+  +0x478   16    mAnimateEnglishSpeed                           {?="x"{MCNumber="mValue"d}"y"{MCNumber="mValue"d}}
+  +0x488   16    mAnimateEnglishTarget                          {?="x"{MCNumber="mValue"d}"y"{MCNumber="mValue"d}}
+
+=== Table  instanceSize=1984 (0x7c0)  ivars=59 ===
+  +0x3f8   8     mTableProperties                               @"<TableProperties>"
+  +0x400   8     mBallProperties                                @"<BallProperties>"
+  +0x408   64    _frictionProperties                            {FrictionProperties="_coefficientOfSlidingFriction"{MCNumber="mValue"d}"_coefficientOfRollingFriction"{MCNumber="mValue"d}"_coefficientOfSpi
+  +0x448   24    _physicsAreas                                  {vector<std::shared_ptr<PhysicsArea>, std::allocator<std::shared_ptr<PhysicsArea>>>="__begin_"^v"__end_"^v""{?="__cap_"^v}}
+  +0x460   24    _visualPatches                                 {vector<CCSprite *, std::allocator<CCSprite *>>="__begin_"^@"__end_"^@""{?="__cap_"^@}}
+  +0x478   8     _ruleset                                       ^v
+  +0x480   24    _factory                                       {TableFactory="_behaviours"{map<std::type_index, ITableFactoryMember *, std::less<std::type_index>, std::allocator<std::pair<const std::type
+  +0x498   8     mBalls                                         @"NSArray"
+  +0x4a0   8     mBallsPotted                                   @"NSMutableArray"
+  +0x4a8   24    mTableShape                                    {vector<MCNumberPoint, std::allocator<MCNumberPoint>>="__begin_"^{?}"__end_"^{?}""{?="__cap_"^{?}}}
+  +0x4c0   24    mTightTableShape                               {vector<MCNumberPoint, std::allocator<MCNumberPoint>>="__begin_"^{?}"__end_"^{?}""{?="__cap_"^{?}}}
+  +0x4d8   8     mBallBallCollisionEvent                        @"TableCollisionEvent"
+  +0x4e0   8     mBallCushionCollisionEvent                     @"TableCollisionEvent"
+  +0x4e8   232   _shotResults                                   {ShotResults="_pocketCollisions"{vector<std::shared_ptr<BallPocketCollision>, std::allocator<std::shared_ptr<BallPocketCollision>>>="__begin
+  +0x5d0   32    mTableCollisionBounds                          {MCRect="origin"{?="x"{MCNumber="mValue"d}"y"{MCNumber="mValue"d}}"size"{?="width"{MCNumber="mValue"d}"height"{MCNumber="mValue"d}}}
+  +0x5f0   32    mReSpotBounds                                  {MCRect="origin"{?="x"{MCNumber="mValue"d}"y"{MCNumber="mValue"d}}"size"{?="width"{MCNumber="mValue"d}"height"{MCNumber="mValue"d}}}
+  +0x610   1     mPaused                                        B
+  +0x611   1     mShowReSpotBounds                              B
+  +0x618   16    mVisualTableOrigin                             {CGPoint="x"d"y"d}
+  +0x628   120   _lastLoadedSpritePaths                         {TableSpritesPaths="table"{StringMap="__table_"{__hash_table<std::__hash_value_type<std::string, mc::Value>, std::__unordered_map_hasher<std
+  +0x6a0   1     _lastLoadedOverrideSprites                     B
+  +0x6a1   1     _lastLoadedIsGoldenShot                        B
+  +0x6a2   1     _hasLoadedTableSprites                         B
+  +0x6a3   1     _showBallRail                                  B
+  +0x6a4   1     _usesSideBallRunner                            B
+  +0x6a8   16    mLightSourcePosition                           {?="x"{MCNumber="mValue"d}"y"{MCNumber="mValue"d}}
+  +0x6b8   8     mBallShadows                                   @"NSMutableArray"
+  +0x6c0   4     _ballShadowToBallDiameterRatio                 f
+  +0x6c8   8     _ballsClothClippingNode                        @"MCClippingNode"
+  +0x6d0   8     mTableFloor                                    @"CCNode"
+  +0x6d8   8     _tableSprite                                   @"ReplaceableSprite"
+  +0x6e0   8     _fadingTableSprite                             @"ReplaceableSprite"
+  +0x6e8   8     _playerDecalSprite                             @"ReplaceableSprite"
+  +0x6f0   8     _opponentDecalSprite                           @"ReplaceableSprite"
+  +0x6f8   8     mTopLeftPocketSprite                           @"CCSprite"
+  +0x700   8     mTopRightPocketSprite                          @"CCSprite"
+  +0x708   8     mBottomLeftPocketSprite                        @"CCSprite"
+  +0x710   8     mBottomRightPocketSprite                       @"CCSprite"
+  +0x718   8     mTopMiddlePocketSprite                         @"CCSprite"
+  +0x720   8     mBottomMiddlePocketSprite                      @"CCSprite"
+  +0x728   8     mBreakLineSprite                               @"CCSprite"
+  +0x730   8     mBallRunnerSprite                              @"CCSprite"
+  +0x738   8     mBallRunnerShape                               r^v
+  +0x740   8     mBallRunnerDistance                            {MCNumber="mValue"d}
+  +0x748   8     mBallRunnerDistanceUsed                        {MCNumber="mValue"d}
+  +0x750   8     mBallRunnerAnimations                          @"NSMutableArray"
+  +0x758   4     mBallRunnerSide                                i
+  +0x760   8     mBallRunnerDeltaTimeAccumulator                {MCNumber="mValue"d}
+  +0x768   8     mRespotHighlight                               @"MCFramedSprite"
+  +0x770   8     mBackgroundShadowFrame                         @"MCFramedSprite"
+  +0x778   8     mBallPottedCallback                            @"Callback"
+  +0x780   8     mPocketNominationSprites                       @"NSMutableArray"
+  +0x788   8     mPocketCalledSprites                           @"NSMutableArray"
+  +0x790   8     mPocketCalledSpriteAnimations                  @"NSMutableArray"
+  +0x798   8     _tablePockets                                  @"NSMutableArray"
+  +0x7a0   8     _tableCushions                                 @"NSArray"
+  +0x7a8   1     _tableCushionsActive                           B
+  +0x7b0   8     mDrawObject                                    @"MCDrawObject"
+  +0x7b8   8     _combinedBallRadiusSquared                     {MCNumber="mValue"d}
+
+=== Ball  instanceSize=189 (0xbd)  ivars=22 ===
+  +0x8     16    mVisualTableOrigin                             {CGPoint="x"d"y"d}
+  +0x18    8     visualBall                                     @"ProjectedSphere"
+  +0x20    80    _physicsProperties                             {BallPhysicsProperties="position"{?="x"{MCNumber="mValue"d}"y"{MCNumber="mValue"d}}"velocity"{?="x"{MCNumber="mValue"d}"y"{MCNumber="mValue"
+  +0x70    8     _shaderInplayTimeElapsed                       {MCNumber="mValue"d}
+  +0x78    8     _ballShine                                     @"CCSprite"
+  +0x80    4     _shineToBallDiameterRatio                      f
+  +0x88    8     _ballHighlight                                 @"CCSprite"
+  +0x90    4     _objectBallAnimationInterval                   f
+  +0x94    1     _highlightAnimationActivated                   B
+  +0x95    1     _highlightSteadyActivated                      B
+  +0x96    1     _shouldDelayOnTransitionFromSteadyToPulseHighlight B
+  +0x98    8     _clothClippingNode                             @"CCNode"
+  +0xa0    8     _notClippingNode                               @"CCNode"
+  +0xa8    4     classification                                 i
+  +0xac    4     state                                          i
+  +0xb0    4     number                                         I
+  +0xb4    4     ballSpriteNumber                               I
+  +0xb8    1     modified                                       B
+  +0xb9    1     movable                                        B
+  +0xba    1     hasHighlight                                   B
+  +0xbb    1     hasShadow                                      B
+  +0xbc    1     shouldGoOnRailWhenPocketed                     B
+
+=== BallManager  instanceSize=44 (0x2c)  ivars=5 ===
+  +0x8     8     _balls                                         @"NSMutableDictionary"
+  +0x10    8     _ballActionQueue                               @"NSMutableArray"
+  +0x18    8     _ballActionsToRemove                           @"NSMutableArray"
+  +0x20    8     _ballHighlight                                 @"CCSprite"
+  +0x28    4     _winnerBallNumber                              I
+
+=== PoolPlayer  instanceSize=144 (0x90)  ivars=9 ===
+  +0x8     8     mId                                            @"NSString"
+  +0x10    8     mName                                          @"NSString"
+  +0x18    4     mRating                                        I
+  +0x1c    4     mLeague                                        I
+  +0x20    4     _selectedAvatarID                              i
+  +0x24    4     _selectedDecalId                               I
+  +0x28    4     _cueCollectionRank                             I
+  +0x30    72    _userAlias                                     {UserAlias="userName"{basic_string<char, std::char_traits<char>, std::allocator<char>>=""{?="__rep_"(__rep="__s"{__short="__data_"[23c]"__si
+  +0x78    24    _medalProductId                                {basic_string<char, std::char_traits<char>, std::allocator<char>>=""{?="__rep_"(__rep="__s"{__short="__data_"[23c]"__size_"b7"__is_long_"b1}
+
+=== LocalPoolPlayer  instanceSize=144 (0x90)  ivars=0 ===
+
+=== RemotePoolPlayer  instanceSize=144 (0x90)  ivars=0 ===
+
+=== GameControls  instanceSize=1193 (0x4a9)  ivars=23 ===
+  +0x3f0   8     _menu                                          @"CCHybridMenu"
+  +0x3f8   8     _menuButton                                    @"CCMenuItem"
+  +0x400   8     _ccbCMChangeTableButton                        @"CCMenuItem"
+  +0x408   8     _ccbCMLoadCustomTableButton                    @"CCMenuItem"
+  +0x410   8     _backButton                                    @"CCMenuItem"
+  +0x418   8     _cueButton                                     @"CCMenuItem"
+  +0x420   8     _ccbCMRemoveBallIcon                           @"CCSprite"
+  +0x428   8     _freeChatButton                                @"CCMenuItem"
+  +0x430   8     _batteryButton                                 @"CCMenuItem"
+  +0x438   8     _powerBarContainer                             @"CCNodeRGBA"
+  +0x440   8     _powerGauge                                    @"GamePowerGauge"
+  +0x448   8     _englishBall                                   @"CCSprite"
+  +0x450   8     _englishBallGuide                              @"CCSprite"
+  +0x458   8     _englishBallFrame                              @"CCSprite"
+  +0x460   8     _englishControlButton                          @"CCMenuItem"
+  +0x468   16    _englishBasePosition                           {CGPoint="x"d"y"d}
+  +0x478   16    _englishBaseSize                               {CGSize="width"d"height"d}
+  +0x488   4     _englishGuideMaxRadius                         f
+  +0x48c   1     _isEnglishControlActive                        B
+  +0x490   8     _ccbLowerPanelLeftColumn                       @"CCNode"
+  +0x498   8     _ccbLowerPanelRightColumn                      @"CCNode"
+  +0x4a0   8     _ccbLowerPanelBottomRow                        @"CCNode"
+  +0x4a8   1     _laidOutForLowerPanel                          B
+
+=== TablePocket  instanceSize=32 (0x20)  ivars=1 ===
+  +0x8     24    _cushionIndexVector                            {vector<short, std::allocator<short>>="__begin_"^s"__end_"^s""{?="__cap_"^s}}
+
+=== TableBallEvent  instanceSize=28 (0x1c)  ivars=2 ===
+  +0x10    8     mBall                                          @"Ball"
+  +0x18    4     mValue                                         i
+
+=== TableCollisionEvent  instanceSize=40 (0x28)  ivars=1 ===
+  +0x10    24    _collisions                                    {vector<std::shared_ptr<Collision>, std::allocator<std::shared_ptr<Collision>>>="__begin_"^v"__end_"^v""{?="__cap_"^v}}
+
+=== AimEvent  instanceSize=12 (0xc)  ivars=1 ===
+  +0x8     4     mType                                          i
+
+=== AimModeDelayedInputAction  instanceSize=40 (0x28)  ivars=1 ===
+  +0x18    16    mTouchPoint                                    {?="x"{MCNumber="mValue"d}"y"{MCNumber="mValue"d}}
+
+=== GameHUD  instanceSize=1448 (0x5a8)  ivars=51 ===
+  +0x3e0   4     mGameMode                                      i
+  +0x3e8   8     _player1                                       @"PoolPlayer"
+  +0x3f0   8     _player2                                       @"PoolPlayer"
+  +0x3f8   8     mTwoPlayerNode                                 @"CCNode"
+  +0x400   8     mQuickFireNode                                 @"CCNode"
+  +0x408   32    _creatorModeContainerDimensions                {CGRect="origin"{CGPoint="x"d"y"d}"size"{CGSize="width"d"height"d}}
+  +0x428   8     _creatorModeOverlayNode                        @"CreatorModeEditorOverlay"
+  +0x430   8     _creatorModeHUDButtons                         @"CreatorModeHUDButtons"
+  +0x438   8     _cheerGiftsFeedbackPanelPlayer1                @"CheerGiftsFeedbackPanel"
+  +0x440   8     _cheerGiftsFeedbackPanelPlayer2                @"CheerGiftsFeedbackPanel"
+  +0x448   8     _simplifiedCheerGiftsFeedbackPanelPlayer1      @"SimplifiedCheerGiftsFeedbackPanel"
+  +0x450   8     _simplifiedCheerGiftsFeedbackPanelPlayer2      @"SimplifiedCheerGiftsFeedbackPanel"
+  +0x458   8     mTurnTime                                      d
+  +0x460   8     mGameModeFrame                                 @"MCFramedSprite"
+  +0x468   8     _prizeFrameOverlay                             @"MCFramedSprite"
+  +0x470   8     mGameModeIcon                                  @"CCSprite"
+  +0x478   16    mGameModeIconBasePosition                      {CGPoint="x"d"y"d}
+  +0x488   16    mGameModeInfoBasePosition                      {CGPoint="x"d"y"d}
+  +0x498   8     _gameModeLabel                                 @"MCLabelTTF"
+  +0x4a0   8     mGameModeWinsText                              @"MCLabelTTF"
+  +0x4a8   8     mGameModeInfoText                              @"CCLabelTTF"
+  +0x4b0   8     _prizeLabel                                    @"MCLabelTTF"
+  +0x4b8   8     mGameModeInfoCoin                              @"CCSprite"
+  +0x4c0   8     _prizeCoinSprite                               @"CCSprite"
+  +0x4c8   8     _muteButton                                    @"FreeChatMuteWidget"
+  +0x4d0   8     _quickFireHUDMultiplier                        @"MCLabelTTF"
+  +0x4d8   8     _quickFireHUDRack                              @"MCLabelTTF"
+  +0x4e0   8     _quickFireHUDTime                              @"MCLabelTTF"
+  +0x4e8   8     _quickFireHUDScore                             @"MCLabelTTF"
+  +0x4f0   8     _gameHUDTwoPlayerGame                          @"GameHUDTwoPlayerGame"
+  +0x4f8   8     _currentBallCounter                            @"CCNode<GameHUDBallCounterProtocol>"
+  +0x500   8     _ballCounter8Ball                              @"CCNode<GameHUDBallCounterProtocol>"
+  +0x508   8     _ballCounter9Ball                              @"CCNode<GameHUDBallCounterProtocol>"
+  +0x510   8     _ballCounter10Ball                             @"CCNode<GameHUDBallCounterProtocol>"
+  +0x518   8     _ballCounterQuickfire                          @"CCNode<GameHUDBallCounterProtocol>"
+  +0x520   8     _ballCounterShortRack                          @"CCNode<GameHUDBallCounterProtocol>"
+  +0x528   8     _customTierSprite                              @"CCSprite"
+  +0x530   8     _gameControls                                  @"GameControls"
+  +0x538   8     _player1TotalTime                              d
+  +0x540   8     _player2TotalTime                              d
+  +0x548   8     _player1LastTime                               d
+  +0x550   8     _player2LastTime                               d
+  +0x558   4     mGameModePrize                                 I
+  +0x55c   4     mPlayer1WinCount                               I
+  +0x560   4     mPlayer2WinCount                               I
+  +0x568   8     _championshipModeNode                          @"CCNode"
+  +0x570   16    mPlayer1LeagueStarPosition                     {CGPoint="x"d"y"d}
+  +0x580   16    mPlayer2LeagueStarPosition                     {CGPoint="x"d"y"d}
+  +0x590   4     mPlayer1WinStreak                              I
+  +0x594   4     mPlayer2WinStreak                              I
+  +0x598   16    _layoutSafeAreaSize                            {CGSize="width"d"height"d}
+
