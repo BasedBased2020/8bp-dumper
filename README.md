@@ -7,8 +7,11 @@ image base `0x100000000`.
 
 The original reverse-engineering notes below describe the first static/runtime dumpers. The current probe line is separate:
 
-- **v7.0.0 (latest candidate):** automatic ghost-ball calculation for a chosen object ball and pocket, with a fail-closed live geometry read and one exact calculated heading write. Compiled for arm64 iOS, **102 host solver checks passed**, unsigned IPA packaged. **Not installed or run on a device.** See the [v7 automatic aim guide](V7_AUTO_AIM_GUIDE.md) for controls, failure reasons, runtime assumptions, evidence, hashes, and rebuild commands.
+- **v7.0.1 (latest candidate):** automatic ghost-ball calculation for a chosen object ball and pocket. Compiles for arm64 iOS, **102 host solver checks passed**, unsigned IPA packaged. Selects pocket-vector offsets for both regular and narrow table properties. **v7.0.1 has not been installed or run on a device.**
+- **v7.0.0 (first device test, superseded):** installed and exercised in Control mode. The panel, arming, and power-edge trigger worked, but the live object was `TenByFiveNarrowTableProperties`; the regular-only build refused calculation and made no write. That safe refusal exposed the layout mismatch fixed in v7.0.1. Automatic aim has not yet been validated on a device.
 - **v6.0.0 (last device-confirmed):** operator-chosen signed offset, raw-confirmed at +15°/−30° in mode 7; no automatic target/pocket calculation.
+
+See the [v7 automatic aim guide](V7_AUTO_AIM_GUIDE.md) for v7.0.1 hashes, controls, failure reasons, remaining runtime assumptions, supplied device evidence, and rebuild commands.
 
 ## Original static-analysis status
 
