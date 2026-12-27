@@ -3,6 +3,15 @@
 Target: `com.miniclip.8ballpoolmult` 56.36.1 (build 5385), decrypted arm64 Mach-O `pool`,
 image base `0x100000000`.
 
+## Latest dynamic probes
+
+The original reverse-engineering notes below describe the first static/runtime dumpers. The current probe line is separate:
+
+- **v7.0.0 (latest candidate):** automatic ghost-ball calculation for a chosen object ball and pocket, with a fail-closed live geometry read and one exact calculated heading write. Compiled for arm64 iOS, **102 host solver checks passed**, unsigned IPA packaged. **Not installed or run on a device.** See the [v7 automatic aim guide](V7_AUTO_AIM_GUIDE.md) for controls, failure reasons, runtime assumptions, evidence, hashes, and rebuild commands.
+- **v6.0.0 (last device-confirmed):** operator-chosen signed offset, raw-confirmed at +15°/−30° in mode 7; no automatic target/pocket calculation.
+
+## Original static-analysis status
+
 **Status: compiled, not yet run on a device.** The offsets below come from the binary's
 Objective-C metadata and arm64 disassembly. The runtime dumper compiled successfully in GitHub
 Actions (run #3, commit `aa4a90b`), but has not yet been verified inside the running game.
