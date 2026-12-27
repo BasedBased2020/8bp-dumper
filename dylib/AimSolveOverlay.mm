@@ -968,12 +968,16 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
     }
     V7WriteEvent(event);
     self.powerPhase = EightBallPowerPhaseAwaitingMotion;
-    self.statusText = self.powerWriteIssued
-        ? (held ? @"PWR TRACKING - target held at release; waiting launch"
-                : @"PWR TRACKING - readback changed after write; natural launch tracked")
-        : ([self.powerCommittedWasDryRun
-              ? @"PWR CONTROL - natural power released; waiting launch"
-              : @"PWR MISSED - released before commit; no write"]);
+    NSString *releaseStatus = nil;
+    if (self.powerWriteIssued) {
+        releaseStatus = held ? @"PWR TRACKING - target held at release; waiting launch"
+                             : @"PWR TRACKING - readback changed after write; natural launch tracked";
+    } else if (self.powerCommittedWasDryRun) {
+        releaseStatus = @"PWR CONTROL - natural power released; waiting launch";
+    } else {
+        releaseStatus = @"PWR MISSED - released before commit; no write";
+    }
+    self.statusText = releaseStatus;
     [self notifyState];
 }
 
