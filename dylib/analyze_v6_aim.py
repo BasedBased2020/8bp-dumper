@@ -415,10 +415,15 @@ def analyze_trial(
     result["earlierMotionSamplesAtOrAfterRelease"] = len(earlier_motion)
     result["launchIsFirstTraceMotion"] = not earlier_motion
     result["launchVsBaselineErrorDeg"] = signed_delta_deg(baseline, heading)
-    result["launchTraceAgreesWithEvent"] = (
+    speed_agrees = (
         finite_number(motion.get("cueLaunchSpeed"))
         and abs(float(motion["cueLaunchSpeed"]) - cue["speed"]) <= max(1.0e-4, cue["speed"] * 1.0e-6)
     )
+    velocity_agrees = all(
+        finite_number(motion.get(key)) and abs(float(motion[key]) - cue[axis]) <= max(1.0e-4, abs(cue[axis]) * 1.0e-6)
+        for key, axis in (("cueLaunchVelocityX", "vx"), ("cueLaunchVelocityY", "vy"))
+    )
+    result["launchTraceAgreesWithEvent"] = speed_agrees and velocity_agrees
     if is_write and finite_number(requested):
         requested_f = float(requested)
         error_requested = signed_delta_deg(requested_f, heading)
@@ -444,6 +449,8 @@ def analyze_trial(
             and result.get("requestedMatchesOffset", False)
             and result.get("rawAtTriggerMatchesRequested", False)
             and result.get("traceHasContinuousPullSamples", False)
+            and result.get("launchIsFirstTraceMotion", False)
+            and result.get("launchTraceAgreesWithEvent", False)
         )
         if not prerequisites:
             result["outcome"] = "write_prerequisites_not_met"
@@ -476,6 +483,8 @@ def analyze_trial(
         and result.get("rawAtTriggerMatchesBaseline", False)
         and result.get("eventReportedNoWrite", False)
         and result.get("traceHasContinuousPullSamples", False)
+        and result.get("launchIsFirstTraceMotion", False)
+        and result.get("launchTraceAgreesWithEvent", False)
     )
     if not prerequisites:
         result["outcome"] = "control_prerequisites_not_met"
