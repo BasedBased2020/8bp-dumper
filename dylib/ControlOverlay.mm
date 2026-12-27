@@ -963,7 +963,8 @@ static UIColor *V5Color(uint32_t rgb, CGFloat alpha) {
         const CGFloat top = safe.top + margin + half;
         const CGFloat bottom = MAX(top, self.view.bounds.size.height - safe.bottom - margin - half);
         const CGFloat ny = bottom > top ? (current.y - top) / (bottom - top) : 0.0;
-        const BOOL snapLeft = current.x < CGRectGetMidX(self.view.bounds);
+        const CGRect bounds = self.view.bounds;
+        const BOOL snapLeft = current.x < bounds.origin.x + bounds.size.width * 0.5;
         self.iconNormX = snapLeft ? 0.0 : 1.0;
         self.iconNormY = MAX(0.0, MIN(1.0, ny));
         const CGPoint target = [self iconCenterForNormX:self.iconNormX normY:self.iconNormY];
