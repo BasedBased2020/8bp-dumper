@@ -1,11 +1,18 @@
 # 8 Ball Pool iOS 56.36.1 — recovered offsets
 
-Target: `com.miniclip.8ballpoolmult` 56.36.1 (build 5385), decrypted arm64 Mach-O `pool`
-(82,954,064 bytes), image base `0x100000000`.
+Target: `com.miniclip.8ballpoolmult` 56.36.1 (build 5385), decrypted arm64 Mach-O `pool`,
+image base `0x100000000`.
 
-**Status: static analysis only.** Nothing here has been compiled, signed, injected, or run on a
-device. The offsets below come from the binary's Objective-C metadata and arm64 disassembly.
-Live values at runtime are not yet verified.
+**Status: compiled, not yet run on a device.** The offsets below come from the binary's
+Objective-C metadata and arm64 disassembly. The runtime dumper compiled successfully in GitHub
+Actions (run #3, commit `aa4a90b`), but has not yet been verified inside the running game.
+
+### Two decrypted copies of 56.36.1 checked
+
+| Source | `pool` bytes | SHA-256 of `pool` | Result |
+|---|---:|---|---|
+| eeveedecrypter archive | 82,954,064 | `f26e002233291b1405025866b634b7663f0a88834e25357665e36248cf644c90` | Used for the original static analysis and disassembly. GBox repack rejected (cause not established). |
+| `8-ball-pool-v56.36.1-IPAOMTK.COM.ipa` | 81,211,568 | `da5a4e2388da30be0fff0074e3c97291b45a57ef1cec4696626e6c791478a195` | Decrypted (`cryptid=0`), arm64. Re-ran `objc_offsets.py`: all 8,869 class layouts are identical to the original report. All non-zerofill Mach-O sections are byte-identical; the file-size difference is in `__LINKEDIT`. Existing offsets and dylib remain applicable. |
 
 ## What the binary actually is
 
@@ -20,7 +27,7 @@ The useful game state is a mix of Objective-C objects (`GameManager`, `Table`, `
 | `objc_offsets.py` | Reproducible parser for the Mach-O chained-fixup ObjC metadata. |
 | `offsets_all.json` | All 8,869 classes: instance size plus each ivar's name, offset, size, full type encoding. |
 | `core_offsets.txt` | Readable layout of the 18 gameplay classes (the ones to read first). |
-| `dylib/OffsetDump.mm` | Untested Theos source that uses the runtime to dump these layouts and the live values. |
+| `dylib/OffsetDump.mm` | Runtime dumper source. Reads the candidate live values; not yet exercised on a device. |
 | `dylib/Makefile`, `dylib/EightBallOffsetDump.plist` | Theos build files / bundle filter. |
 
 Re-run the parser:
