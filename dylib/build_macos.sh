@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build OffsetDump.mm as an arm64 iOS dylib using Xcode's iphoneos SDK.
+# Build the v6 probe and aim-control overlay as an arm64 iOS dylib.
 # Needs macOS + Xcode command-line tools. No Theos required.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -15,7 +15,7 @@ xcrun --sdk iphoneos clang++ \
   -isysroot "$SDK" \
   -dynamiclib \
   Probe.mm \
-  ControlOverlay.mm \
+  AimControlOverlay.mm \
   -framework Foundation \
   -framework UIKit \
   -install_name @executable_path/Frameworks/EightBallOffsetDump.dylib \
