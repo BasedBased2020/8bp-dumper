@@ -65,7 +65,7 @@ The card is 300 by 176 points at the top-left safe-area inset. It is a floating 
 | Off | Nothing; the view is hidden. |
 | Enabled, no record processed | A teal outlined `WAITING FOR FIRST SAMPLE` card. It explicitly contains no table or balls. |
 | Invalid raw snapshot | Amber `NO VALID SNAPSHOT` card with the problem mask and rejection count. No live table, balls or trails are drawn. |
-| Valid snapshot, invalid geometry | Amber `TABLE GEOMETRY UNAVAILABLE` card with sample and ball counts and the read failure. No previous table or ball positions are drawn. |
+| Valid snapshot, invalid geometry | Amber `TABLE GEOMETRY UNAVAILABLE` card with the stable-ball count and `NO STALE TABLE DRAWN`. The specific read failure is logged in `r4_geometry_observed`, not printed on the card or status line. No previous table or ball positions are drawn. |
 | Valid geometry and snapshot, all within playing bounds | Dark rounded card with teal accent, `R4 TABLE / READ ONLY`, and live counts. |
 | One or more stable balls extend beyond the playing rectangle | Same live plot with amber accent and a `CHECK ... outside` count; affected balls get red warning rings. |
 
