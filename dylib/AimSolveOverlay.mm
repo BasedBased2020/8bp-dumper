@@ -205,8 +205,9 @@ static BOOL V82DisengagePowerGuard(void) {
 // selected vector. The overlay issues no direct store for R3.
 //
 // The guard is installed lazily on the first real arm, is bound to the exact
-// sampled VisualEnglishControl, and is removed on launch, cancel, master-off,
-// inactivity timeout or loss of eligibility. Other controls always pass.
+// sampled VisualEnglishControl, and is disarmed on launch, cancel, master-off,
+// inactivity timeout or loss of eligibility. The installed IMPs then forward
+// unchanged; every other control always passes.
 // ---------------------------------------------------------------------------
 
 struct V9SpinVector {
@@ -1763,8 +1764,8 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
     }
     V7WriteEvent(event);
     self.statusText = wasReal && guard.callsSeen > 0
-        ? [NSString stringWithFormat:@"SPIN DONE - %llu native calls redirected; readback %@",
-           (unsigned long long)guard.inputsReplaced,
+        ? [NSString stringWithFormat:@"SPIN DONE - %llu calls interposed, %llu substitutions; readback %@",
+           (unsigned long long)guard.callsSeen, (unsigned long long)guard.inputsReplaced,
            englishMatches ? @"matched" : @"not-at-target"]
         : (wasReal ? @"SPIN ENDED - no intercepted English call; natural launch tracked"
                    : @"SPIN CONTROL - natural launch tracked; no write");

@@ -1,6 +1,8 @@
-# v8.0.1 - configurable power (R2 candidate)
+# v8.2.0 - guarded configurable power (R2, historical release guide)
 
-**Status: implemented, host-tested, compiled and packaged; iOS device validation has not yet been supplied.** v7's automatic aim is retained, and the R2 configurable-power mode lives in the same overlay. They cannot be armed together. The older v7.0.1 delivery and its evidence are unchanged.
+> **Current release is [v8.3.0 with guarded R3 spin/English](V8_3_SPIN_CONTROL_GUIDE.md).** R2 is retained in that probe. This file preserves the original R2 design notes, which describe the earlier unguarded v8.0.1 experiment; use the v8.3 guide for current controls, validation status and hashes. For v8.2.0, the operator reported that all checks passed, including configurable power and Automatic Aim cooperation. That is operator-reported device validation, not a raw measurement made in this workspace. The raw v8.2.0 trace analyzed here covers guarded R2 power at targets 45% and 90%; it is a zero-English baseline and is not R3 evidence.
+
+**Historical v8.0.1 status: implemented, host-tested, compiled and packaged; the original candidate was not device-validated before the guarded v8.2.0 revision.** v7's automatic aim is retained, and the R2 configurable-power mode lives in the same overlay. They cannot be armed together. The older v7.0.1 delivery and its evidence are unchanged.
 
 ## What you can select
 
