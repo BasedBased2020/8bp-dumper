@@ -540,9 +540,6 @@ static void R4PublishViewAndPanel(BOOL notifyPanel) {
 // signature to the compiler; no method is added or replaced at runtime.
 @interface NSObject (R4CocosWindowPoint)
 - (CGPoint)convertToWindowSpace:(CGPoint)point;
-// convertToUI: produces points in this view's bounds, not UIKit window points.
-+ (id)sharedDirector;
-- (id)openGLView;
 @end
 
 static NSArray<NSString *> *R4ProjectionProblemNames(uint32_t bits) {
@@ -556,14 +553,76 @@ static NSArray<NSString *> *R4ProjectionProblemNames(uint32_t bits) {
     return names;
 }
 
-static UIView *R4GameSurfaceView(void) {
-    Class directorClass = NSClassFromString(@"CCDirector");
-    if (!directorClass) return nil;
-    id director = [(id)directorClass sharedDirector];
-    if (!director) return nil;
-    id surface = [director openGLView];
-    if (!surface || ![surface isKindOfClass:[UIView class]]) return nil;
-    return (UIView *)surface;
+// 56.36.1 has two unrelated engine surfaces. CCDirector's legacy openGLView is
+// the NSObject-derived CCGLView wrapper, not a UIKit view. The object that
+// actually backs the window hierarchy and implements UIKit geometry is
+// CCGLView_MCPlatform : UIView. Find that live view through UIKit instead of
+// asking the legacy Cocos accessor (which can also lazily allocate a blank
+// base director rather than the instance the running game uses).
+static void R4CollectSurfaceCandidates(UIView *view,
+                                       NSUInteger depth,
+                                       NSUInteger *visited,
+                                       NSMutableArray<UIView *> *candidates) {
+    if (!view || depth > 64 || *visited >= 4096 || candidates.count >= 64) return;
+    if (view == gR4MapView) return;
+    ++*visited;
+    Class platformClass = NSClassFromString(@"CCGLView_MCPlatform");
+    if (platformClass && [view isKindOfClass:platformClass]) {
+        [candidates addObject:view];
+    }
+    for (UIView *child in view.subviews) {
+        R4CollectSurfaceCandidates(child, depth + 1, visited, candidates);
+    }
+}
+
+// The render surface can sit inside a game container/scene window. Choose the
+// largest visible platform view; the probe's own overlay window contains
+// EightBallR4MapView, never a game render surface.
+static UIView *R4GameSurfaceView(NSMutableArray<NSString *> *candidateDescriptions) {
+    NSMutableArray<UIView *> *candidates = [NSMutableArray array];
+    NSMutableArray<UIWindow *> *windows = [NSMutableArray array];
+    UIApplication *application = [UIApplication sharedApplication];
+    for (UIWindow *window in application.windows) {
+        if (window && ![windows containsObject:window]) [windows addObject:window];
+    }
+    for (UIScene *scene in application.connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+        for (UIWindow *window in ((UIWindowScene *)scene).windows) {
+            if (window && ![windows containsObject:window]) [windows addObject:window];
+        }
+    }
+    NSUInteger visited = 0;
+    for (UIWindow *window in windows) {
+        if (window == gR4MapView.window) continue;
+        R4CollectSurfaceCandidates(window, 0, &visited, candidates);
+    }
+    UIView *bestVisible = nil;
+    UIView *bestAny = nil;
+    CGFloat bestVisibleArea = -1.0;
+    CGFloat bestAnyArea = -1.0;
+    for (UIView *candidate in candidates) {
+        const CGRect bounds = candidate.bounds;
+        const CGFloat area = std::fabs((double)bounds.size.width * (double)bounds.size.height);
+        if (candidateDescriptions.count < 64) {
+            [candidateDescriptions addObject:[NSString stringWithFormat:@"%@ bounds=%@ frameInWindow=%@ hidden=%d alpha=%.2f window=%@",
+                NSStringFromClass([candidate class]), NSStringFromCGRect(bounds),
+                NSStringFromCGRect([candidate convertRect:bounds toView:nil]),
+                candidate.hidden ? 1 : 0, (double)candidate.alpha,
+                candidate.window ? NSStringFromClass([candidate.window class]) : @"<none>"]];
+        }
+        if (std::isfinite((double)area) && area > bestAnyArea) {
+            bestAnyArea = area;
+            bestAny = candidate;
+        }
+        const BOOL visible = candidate.window && candidate.window.hidden == NO &&
+            candidate.hidden == NO && candidate.alpha > 0.01 && area > 0.0 &&
+            std::isfinite((double)area);
+        if (visible && area > bestVisibleArea) {
+            bestVisibleArea = area;
+            bestVisible = candidate;
+        }
+    }
+    return bestVisible ?: bestAny;
 }
 
 static bool R4ReadVisualField(uintptr_t address, uint64_t offset, void *out, size_t size) {
@@ -576,12 +635,13 @@ static bool R4ReadVisualField(uintptr_t address, uint64_t offset, void *out, siz
 // already placed each ball's visual node at origin + axisScale * physics.
 // Read that current layout, then ask the node's parent to convert the three
 // parent-space basis samples through the live Cocos transform. CCNode's
-// "window space" result is in CCDirector.openGLView.bounds coordinates (the
-// render surface), which on a viewport-scaled device is not UIKit window space.
-// Let UIKit convert those surface points to a window and then to our overlay.
-// This translation unit still performs no explicit game-memory store.
+// "window space" result is in render-surface bounds coordinates, which on a
+// viewport-scaled device are not UIKit window space. Let the live platform
+// UIView convert those points to a window and then to our overlay. This
+// translation unit still performs no explicit game-memory store.
 static uint32_t R4RefreshSurfaceProjection(const ProbeRecord &rec) {
     uint32_t problems = 0;
+    NSMutableArray<NSString *> *surfaceCandidates = [NSMutableArray array];
     bool haveOrigin = false;
     bool haveScaleX = false;
     bool haveScaleY = false;
@@ -635,7 +695,7 @@ static uint32_t R4RefreshSurfaceProjection(const ProbeRecord &rec) {
     if (!haveOrigin || parentAddress == 0) problems |= kR4ProjectionProblemNoAttachedVisual;
     if (!haveScaleX) problems |= kR4ProjectionProblemNoXAxis;
     if (!haveScaleY) problems |= kR4ProjectionProblemNoYAxis;
-    UIView *const surfaceView = R4GameSurfaceView();
+    UIView *const surfaceView = R4GameSurfaceView(surfaceCandidates);
     if (!gR4MapView || !surfaceView) problems |= kR4ProjectionProblemNoSurfaceView;
     eightball_r4::SurfaceProjection next = {};
     if (problems == 0) {
@@ -678,11 +738,21 @@ static uint32_t R4RefreshSurfaceProjection(const ProbeRecord &rec) {
         fields[@"ballVisualOriginOffset"] = @"0x08";
         fields[@"ccNodePositionOffset"] = @"0x298";
         fields[@"ccNodeParentOffset"] = @"0x2e0";
-        fields[@"conversion"] = @"existing_CCNode_convertToWindowSpace_surface_bounds_then_UIKit_surface_to_game_window_to_overlay";
+        fields[@"conversion"] = @"existing_CCNode_convertToWindowSpace_surface_bounds_then_UIKit_live_game_surface_to_window_to_overlay";
+        fields[@"surfaceLookup"] = @"UIApplication_windows_to_CCGLView_MCPlatform_UIView_subviews_largest_visible";
+        fields[@"platformViewClassFound"] = @(NSClassFromString(@"CCGLView_MCPlatform") != nil);
+        fields[@"surfaceCandidateCount"] = @(surfaceCandidates.count);
+        fields[@"surfaceCandidates"] = [surfaceCandidates copy];
+        fields[@"applicationWindowCount"] = @([UIApplication sharedApplication].windows.count);
         if (surfaceView) {
+            fields[@"surfaceSelection"] = ([surfaceCandidates indexOfObjectIdenticalTo:surfaceView] == NSNotFound)
+                ? @"unlisted" : ((surfaceView.window && surfaceView.window.hidden == NO &&
+                    !surfaceView.hidden && surfaceView.alpha > 0.01) ? @"largest_visible" : @"largest_fallback");
             fields[@"surfaceViewClass"] = NSStringFromClass([surfaceView class]);
             fields[@"surfaceBounds"] = NSStringFromCGRect(surfaceView.bounds);
             fields[@"surfaceFrameInItsWindow"] = NSStringFromCGRect([surfaceView convertRect:surfaceView.bounds toView:nil]);
+            fields[@"surfaceWindowClass"] = surfaceView.window ? NSStringFromClass([surfaceView.window class]) : @"<none>";
+            fields[@"surfaceContentScaleFactor"] = @(surfaceView.contentScaleFactor);
         }
         if (problems == 0) {
             fields[@"xx"] = @(next.xx);
@@ -771,7 +841,7 @@ void EightBallR4Configure(NSString *directory, NSString *stamp, uint64_t session
         @"renderForecast": @"opt-in forecast output only; 15 second / 10 Hz model unchanged; no probability markers or labels on the table",
         @"renderLineStyles": @{@"cue0": @"solid", @"solids1to7": @"solid", @"eight8": @"solid", @"stripes9to15": @"dashed"},
         @"renderPalette": @{@"cue0": @"0xf4f4ec", @"solidsAndStripes": @[@"0xf2c94c", @"0x3478e5", @"0xe5484d", @"0x9652d1", @"0xf08b32", @"0x2fa35b", @"0x9a3344"], @"eight8": @"0x121820"},
-        @"renderProjectionSource": @"sampled Ball+0x18 visualBall; Ball+0x08 rendered origin; visualBall position +0x298; visualBall parent +0x2e0; parent convertToWindowSpace: gives CCDirector.openGLView bounds points; UIKit converts surface-to-window then overlay-window-to-view",
+        @"renderProjectionSource": @"sampled Ball+0x18 visualBall; Ball+0x08 rendered origin; visualBall position +0x298; visualBall parent +0x2e0; parent convertToWindowSpace: gives render-surface bounds points; UIKit live CCGLView_MCPlatform UIView converts surface-to-window then overlay-window-to-view",
         @"renderProjectionRefresh": @"every enabled sample; invalid or degenerate conversion clears all strokes until a later valid sample",
         @"onInvalidSnapshot": @"clear on-table strokes; discard live tracks and forecast; no stale positions",
         @"onInvalidGeometry": @"clear on-table strokes and forecast; do not reuse previous rectangle",

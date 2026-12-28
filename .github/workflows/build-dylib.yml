@@ -1,4 +1,4 @@
-name: Build 8BP dynamic probe v8.6.1 R4D on-table frame coordinate conversion
+name: Build 8BP dynamic probe v8.6.2 R4E on-table UIKit surface discovery
 
 on:
   workflow_dispatch:
@@ -51,13 +51,13 @@ jobs:
             -I dylib dylib/tests/trajectory_surface_test.cpp -o /tmp/8bp-v8-host-test/trajectory_surface_test
           /tmp/8bp-v8-host-test/trajectory_surface_test
 
-      - name: Compile arm64 iOS dylib (v8.6.1 R4D frame conversion, R4C trajectories, R4B forecast, R3 spin, R2 power, v7 aim)
+      - name: Compile arm64 iOS dylib (v8.6.2 R4E live UIKit surface lookup, R4C trajectories, R4B forecast, R3 spin, R2 power, v7 aim)
         run: bash dylib/build_macos.sh
 
       - name: Upload dylib
         uses: actions/upload-artifact@v4
         with:
-          name: EightBallDynamicProbeV8_6_1_R4D
+          name: EightBallDynamicProbeV8_6_2_R4E
           path: |
             dylib/EightBallOffsetDump.dylib
             dylib/libloader

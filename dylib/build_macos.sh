@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build the v8.6.1 probe: R4 frame-coordinate correction, opt-in on-table identity trajectories plus default-off experimental forecast beside R3 spin/English, R2 power and retained v7 aim.
+# Build the v8.6.2 probe: R4E live UIKit surface lookup for frame coordinates, opt-in on-table identity trajectories plus default-off experimental forecast beside R3 spin/English, R2 power and retained v7 aim.
 # Needs macOS + Xcode command-line tools. No Theos required.
 set -euo pipefail
 cd "$(dirname "$0")"
