@@ -1152,7 +1152,7 @@ void EightBallR4Configure(NSString *directory, NSString *stamp, uint64_t session
             @"outlineStrokePoints": @(eightball_r4::kGuidelineEndpointOutlineStrokePoints),
             @"identityOwnershipIndependent": @YES,
         },
-        @"guidelinesPersistencePolicy": @"current-aim only: visible from the start of the local player's live cue through ordinary aiming and slider pulls until launch; no retention across power or aim changes, release, observed motion, analyzer hold, opponent ownership, turn end, switch off or reset; rejected candidate clears the display; while settled and aiming, unchanged inputs refresh periodically; the renderer also requires an accepted live-match sample no older than 0.5 seconds and withdraws the bitmap when sampling stops",
+        @"guidelinesPersistencePolicy": @"current-aim only: visible from the start of the local player's live cue through ordinary aiming and slider pulls until launch; no retention across power or aim changes, release, observed motion, analyzer hold, opponent ownership, turn end, switch off or reset; rejected candidate clears the display; while settled and aiming, unchanged inputs refresh periodically; the renderer also requires a live-mode sampling update no older than 0.5 seconds and withdraws the bitmap when sampling stops",
         @"guidelinePocketZonePolicy": @{
             @"green": @"predicted legal object-ball pocket candidate",
             @"red": @"predicted illegal ball or cue-ball scratch pocket candidate",
@@ -1177,7 +1177,7 @@ void EightBallR4Configure(NSString *directory, NSString *stamp, uint64_t session
         @"renderProjectionRefresh": @"every enabled sample; invalid or degenerate conversion suppresses drawing; no pre-shot forecast survives to reappear when the projection returns",
         @"onInvalidSnapshot": @"clear live trails, live forecast and pre-shot forecast including endpoints and pocket zones; never reuse stale tracks or earlier aiming geometry",
         @"onInvalidGeometry": @"clear live trails, live forecast and pre-shot forecast; accept no new rollout until geometry is valid again",
-        @"forecastFreshness": @"a valid pre-shot rollout is recomputed immediately on every sampled aim or power change and periodically while those inputs are unchanged, including ordinary powerMode-zero local aiming; launch, opponent ownership, motion, hold, turn end, invalid input, switch off or reset clears paths, endpoints and pocket zones; exiting live modes 5/7 clears every copied frame, every draw begins with an explicit CGContextClearRect even when ineligible, and a main-run-loop watchdog withdraws the bitmap after 0.5 seconds without an accepted live sample; no stale frame is displayed",
+        @"forecastFreshness": @"a valid pre-shot rollout is recomputed immediately on every sampled aim or power change and periodically while those inputs are unchanged, including ordinary powerMode-zero local aiming; launch, opponent ownership, motion, hold, turn end, invalid input, switch off or reset clears paths, endpoints and pocket zones; exiting live modes 5/7 clears every copied frame, every draw begins with an explicit CGContextClearRect even when ineligible, and a main-run-loop watchdog withdraws the bitmap after 0.5 seconds without a live-mode sampling update; no stale frame is displayed",
     });
 }
 
