@@ -634,12 +634,13 @@ static bool R4ReadVisualField(uintptr_t address, uint64_t offset, void *out, siz
 
 // The model and recorded data stay in physics coordinates. The game has
 // already placed each ball's visual node at origin + axisScale * physics.
-// Read that current layout, then ask the node's parent to convert the three
-// parent-space basis samples through the live Cocos transform. CCNode's
-// "window space" result is in render-surface bounds coordinates, which on a
-// viewport-scaled device are not UIKit window space. Let the live platform
-// UIView convert those points to a window and then to our overlay. This
-// translation unit still performs no explicit game-memory store.
+// Read that current layout, then convert the three parent-space basis samples
+// through the live Cocos and UIKit transforms. On the supplied v8.6.2 device
+// that conversion is finite but still reports the rendered sphere positions
+// compressed (measured 13-trail fit: 0.776651 in X, 0.777078 in Y). The
+// resulting affine is therefore display-space input to the captured visible-
+// ball calibration in TrajectorySurface.h, not the final stroke transform.
+// This translation unit still performs no explicit game-memory store.
 static uint32_t R4RefreshSurfaceProjection(const ProbeRecord &rec) {
     uint32_t problems = 0;
     NSMutableArray<NSString *> *surfaceCandidates = [NSMutableArray array];
@@ -700,6 +701,7 @@ static uint32_t R4RefreshSurfaceProjection(const ProbeRecord &rec) {
     if (!haveScaleY) problems |= kR4ProjectionProblemNoYAxis;
     UIView *const surfaceView = R4GameSurfaceView(surfaceCandidates, &surfaceSelectedVisible, &surfaceWindowCount);
     if (!gR4MapView || !surfaceView) problems |= kR4ProjectionProblemNoSurfaceView;
+    eightball_r4::SurfaceProjection convertedProjection = {};
     eightball_r4::SurfaceProjection next = {};
     if (problems == 0) {
         id parent = (__bridge id)(void *)parentAddress;
@@ -718,7 +720,13 @@ static uint32_t R4RefreshSurfaceProjection(const ProbeRecord &rec) {
         if (!converted) {
             problems |= kR4ProjectionProblemConversion;
         } else if (!eightball_r4::SurfaceProjectionBuilder::FromWindowSamples(
-                       {viewZero.x, viewZero.y}, {viewX.x, viewX.y}, {viewY.x, viewY.y}, &next)) {
+                       {viewZero.x, viewZero.y}, {viewX.x, viewX.y}, {viewY.x, viewY.y},
+                       &convertedProjection)) {
+            problems |= kR4ProjectionProblemDegenerate;
+        } else if (!eightball_r4::CalibrateCapturedRenderProjection(
+                       convertedProjection, eightball_r4::CapturedV862RenderCalibration(), &next)) {
+            // A finite affine can still overflow the inverse calibration.
+            // Keep it out of the renderer rather than drawing partial data.
             problems |= kR4ProjectionProblemDegenerate;
         }
     }
@@ -756,6 +764,24 @@ static uint32_t R4RefreshSurfaceProjection(const ProbeRecord &rec) {
             fields[@"surfaceContentScaleFactor"] = @(surfaceView.contentScaleFactor);
         }
         if (problems == 0) {
+            fields[@"convertedXx"] = @(convertedProjection.xx);
+            fields[@"convertedXy"] = @(convertedProjection.xy);
+            fields[@"convertedTx"] = @(convertedProjection.tx);
+            fields[@"convertedYx"] = @(convertedProjection.yx);
+            fields[@"convertedYy"] = @(convertedProjection.yy);
+            fields[@"convertedTy"] = @(convertedProjection.ty);
+            fields[@"displayCalibration"] = @"captured_v86_visible_ball_trails_inverse_applied";
+            fields[@"displayCalibrationScreenshotPixelsPerOverlayPoint"] = @3.0;
+            fields[@"displayCalibrationReportedXPerVisibleX"] = @0.776651;
+            fields[@"displayCalibrationReportedXOffsetPixels"] = @5.709;
+            fields[@"displayCalibrationReportedYPerVisibleY"] = @0.777078;
+            fields[@"displayCalibrationReportedYOffsetPixels"] = @97.120;
+            fields[@"displayCalibrationFitResidualRmsXPixels"] = @2.67;
+            fields[@"displayCalibrationFitResidualRmsYPixels"] = @5.53;
+            fields[@"displayCoordinates"] = @"xx_xy_tx_yx_yy_ty_are_after_calibration_and_are_what_the_renderer_maps";
+            // The six established coefficient keys are the calibrated values
+            // actually consumed by the renderer. converted* retains the
+            // pre-calibration Cocos/UIKit result for device diagnostics.
             fields[@"xx"] = @(next.xx);
             fields[@"xy"] = @(next.xy);
             fields[@"tx"] = @(next.tx);

@@ -110,6 +110,70 @@ public:
     }
 };
 
+// The v8.6.2 device log shows that CCNode -> UIKit returns finite, non-singular
+// points, but those points are not where the game's ProjectedSphere balls are
+// drawn. Thirteen short trails in the supplied v8.6.0 screenshot gave this
+// rendered-to-visible relation in original (3x) screenshot pixels:
+//
+//   reportedX = 0.776651 * visibleBallX + 5.709
+//   reportedY = 0.777078 * visibleBallY + 97.120
+//
+// These are display measurements, not physics constants. The fit residuals
+// were 2.67 pixels in X and 5.53 pixels in Y. They calibrate the captured
+// 56.36.1 landscape render path; a different render layout needs a new fit.
+struct CapturedRenderCalibration {
+    double reportedXPerVisibleX;
+    double reportedXOffsetPixels;
+    double reportedYPerVisibleY;
+    double reportedYOffsetPixels;
+    double screenshotPixelsPerOverlayPoint;
+};
+
+inline CapturedRenderCalibration CapturedV862RenderCalibration() {
+    CapturedRenderCalibration c = {0.776651, 5.709, 0.777078, 97.120, 3.0};
+    return c;
+}
+
+// Invert the measured render bias on an affine whose outputs are already in
+// overlay points. Each output axis is corrected independently; any rotation
+// or shear already present in the converted basis is retained. Calibration or
+// non-finite arithmetic fails closed without changing *out.
+inline bool CalibrateCapturedRenderProjection(const SurfaceProjection &reported,
+                                             const CapturedRenderCalibration &calibration,
+                                             SurfaceProjection *out) {
+    if (!out || !reported.valid) return false;
+    const double values[] = {
+        reported.xx, reported.xy, reported.tx, reported.yx, reported.yy, reported.ty,
+        calibration.reportedXPerVisibleX, calibration.reportedXOffsetPixels,
+        calibration.reportedYPerVisibleY, calibration.reportedYOffsetPixels,
+        calibration.screenshotPixelsPerOverlayPoint,
+    };
+    for (int i = 0; i < 11; i++) {
+        if (!std::isfinite(values[i])) return false;
+    }
+    const double sx = calibration.reportedXPerVisibleX;
+    const double sy = calibration.reportedYPerVisibleY;
+    const double pixelsPerPoint = calibration.screenshotPixelsPerOverlayPoint;
+    if (sx <= 0.0 || sy <= 0.0 || pixelsPerPoint <= 0.0) return false;
+    SurfaceProjection p;
+    p.valid = false;
+    p.xx = reported.xx / sx;
+    p.xy = reported.xy / sx;
+    p.tx = (reported.tx - calibration.reportedXOffsetPixels / pixelsPerPoint) / sx;
+    p.yx = reported.yx / sy;
+    p.yy = reported.yy / sy;
+    p.ty = (reported.ty - calibration.reportedYOffsetPixels / pixelsPerPoint) / sy;
+    const double result[] = {p.xx, p.xy, p.tx, p.yx, p.yy, p.ty};
+    for (int i = 0; i < 6; i++) {
+        if (!std::isfinite(result[i])) return false;
+    }
+    const double determinant = p.xx * p.yy - p.xy * p.yx;
+    if (!std::isfinite(determinant) || std::fabs(determinant) <= 1.0e-12) return false;
+    p.valid = true;
+    *out = p;
+    return true;
+}
+
 }  // namespace eightball_r4
 
 #endif

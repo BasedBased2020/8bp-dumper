@@ -131,9 +131,126 @@ static void TestProjection() {
     CHECK(!p.Map(0.0, 0.0, nullptr));
 }
 
+static bool Close(double a, double b, double tolerance) {
+    return std::fabs(a - b) <= tolerance;
+}
+
+static void TestCapturedRenderCalibration() {
+    const CapturedRenderCalibration calibration = CapturedV862RenderCalibration();
+    CHECK(calibration.reportedXPerVisibleX == 0.776651);
+    CHECK(calibration.reportedXOffsetPixels == 5.709);
+    CHECK(calibration.reportedYPerVisibleY == 0.777078);
+    CHECK(calibration.reportedYOffsetPixels == 97.120);
+    CHECK(calibration.screenshotPixelsPerOverlayPoint == 3.0);
+
+    // Exact coefficients from the successful r4_projection_changed event in
+    // the supplied v8.6.2 log. They were finite and non-singular, but placed
+    // the unique eight capsule about 375 original screenshot pixels left of
+    // the visible black ball. Calibration corrects that display-space bias.
+    SurfaceProjection reported = {
+        true,
+        1.7007764490639374, 0.0, 363.7073180035847,
+        0.0, -1.7007916148115783, 215.21950572874488,
+    };
+    SurfaceProjection calibrated = {};
+    CHECK(CalibrateCapturedRenderProjection(reported, calibration, &calibrated));
+    CHECK(calibrated.valid);
+    CHECK(Close(calibrated.xx, 2.1898850951893932, 1.0e-9));
+    CHECK(Close(calibrated.xy, 0.0, 1.0e-9));
+    CHECK(Close(calibrated.tx, 465.85186654441274, 1.0e-9));
+    CHECK(Close(calibrated.yx, 0.0, 1.0e-9));
+    CHECK(Close(calibrated.yy, -2.1887012819968887, 1.0e-9));
+    CHECK(Close(calibrated.ty, 235.29963838303432, 1.0e-9));
+    CHECK(CalibrateCapturedRenderProjection(reported, calibration, &calibrated));
+
+    // The inferred physics position of the eight in the supplied v8.6.2
+    // screenshot maps to (573.18, 167.46) overlay points. In original
+    // screenshot pixels that is (1719.55, 502.37), against the observed black
+    // silhouette centre of approximately (1716, 502.5): 3.55 px in X and
+    // 0.13 px in Y. These are the captured 13-trail fit residuals, not a new
+    // device run or a claim of per-frame ground truth.
+    SurfacePoint eight = {0.0, 0.0};
+    CHECK(calibrated.Map(49.01252525513318, 30.99704000750580, &eight));
+    CHECK(Close(3.0 * eight.x, 1719.55, 0.01));
+    CHECK(Close(3.0 * eight.y, 502.37, 0.01));
+    CHECK(Close(3.0 * eight.x - 1716.0, 3.55, 0.01));
+    CHECK(Close(3.0 * eight.y - 502.5, -0.13, 0.01));
+
+    // Plausibility against the cloth, not an independent ground-truth check.
+    // Raw table extents map across the visible playfield rather than ending
+    // at x=1739 native pixels, on the wooden rail and short of the right side.
+    SurfacePoint topRight = {0.0, 0.0};
+    SurfacePoint bottomLeft = {0.0, 0.0};
+    CHECK(calibrated.Map(127.0, 63.5, &topRight));
+    CHECK(calibrated.Map(-127.0, -63.5, &bottomLeft));
+    CHECK(Close(3.0 * topRight.x, 2231.90, 0.01));
+    CHECK(Close(3.0 * topRight.y, 288.95, 0.01));
+    CHECK(Close(3.0 * bottomLeft.x, 563.21, 0.01));
+    CHECK(Close(3.0 * bottomLeft.y, 1122.85, 0.01));
+
+    // Inverting the measured relation recovers the reported point when the
+    // input is that relation applied to an arbitrary visible coordinate.
+    SurfaceProjection biased = {
+        true,
+        calibration.reportedXPerVisibleX, 0.0,
+        calibration.reportedXOffsetPixels / calibration.screenshotPixelsPerOverlayPoint,
+        0.0, calibration.reportedYPerVisibleY,
+        calibration.reportedYOffsetPixels / calibration.screenshotPixelsPerOverlayPoint,
+    };
+    SurfacePoint recovered = {0.0, 0.0};
+    CHECK(CalibrateCapturedRenderProjection(biased, calibration, &calibrated));
+    CHECK(calibrated.Map(321.25, 123.5, &recovered));
+    CHECK(Close(recovered.x, 321.25, 1.0e-10));
+    CHECK(Close(recovered.y, 123.5, 1.0e-10));
+
+    // Scaling, orientation, and shear already present in intermediate
+    // coordinates survive calibration; only the measured output bias is
+    // removed. This keeps the renderer's general affine path intact.
+    SurfaceProjection sheared = {
+        true,
+        1.25, -0.5, 90.0,
+        2.0, -3.0, 210.0,
+    };
+    SurfaceProjection correctedShear = {};
+    CHECK(CalibrateCapturedRenderProjection(sheared, calibration, &correctedShear));
+    CHECK(Close(correctedShear.xx, 1.25 / 0.776651, 1.0e-12));
+    CHECK(Close(correctedShear.xy, -0.5 / 0.776651, 1.0e-12));
+    CHECK(Close(correctedShear.yx, 2.0 / 0.777078, 1.0e-12));
+    CHECK(Close(correctedShear.yy, -3.0 / 0.777078, 1.0e-12));
+
+    SurfaceProjection sentinel = {
+        true,
+        7.0, 8.0, 9.0,
+        10.0, 11.0, 12.0,
+    };
+    SurfaceProjection untouched = sentinel;
+    SurfaceProjection invalid = reported;
+    invalid.valid = false;
+    CHECK(!CalibrateCapturedRenderProjection(invalid, calibration, &untouched));
+    CHECK(untouched.valid && untouched.xx == sentinel.xx && untouched.ty == sentinel.ty);
+    CapturedRenderCalibration bad = calibration;
+    bad.reportedXPerVisibleX = 0.0;
+    CHECK(!CalibrateCapturedRenderProjection(reported, bad, &untouched));
+    bad = calibration;
+    bad.reportedYPerVisibleY = -1.0;
+    CHECK(!CalibrateCapturedRenderProjection(reported, bad, &untouched));
+    bad = calibration;
+    bad.screenshotPixelsPerOverlayPoint = 0.0;
+    CHECK(!CalibrateCapturedRenderProjection(reported, bad, &untouched));
+    bad = calibration;
+    bad.reportedXOffsetPixels = std::numeric_limits<double>::quiet_NaN();
+    CHECK(!CalibrateCapturedRenderProjection(reported, bad, &untouched));
+    bad = calibration;
+    bad.reportedYPerVisibleY = std::numeric_limits<double>::infinity();
+    CHECK(!CalibrateCapturedRenderProjection(reported, bad, &untouched));
+    CHECK(!CalibrateCapturedRenderProjection(reported, calibration, nullptr));
+    CHECK(untouched.xx == sentinel.xx && untouched.yy == sentinel.yy && untouched.ty == sentinel.ty);
+}
+
 int main() {
     TestIdentityStrokes();
     TestProjection();
+    TestCapturedRenderCalibration();
     std::printf("trajectory_surface_test: %d checks, %d failures\n", gChecks, gFailures);
     return gFailures == 0 ? 0 : 1;
 }
