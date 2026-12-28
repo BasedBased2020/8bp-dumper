@@ -192,7 +192,9 @@ The downloaded Actions artifact `EightBallDynamicProbeV8_4_R4` is retained in th
 | `libloader` | 51440 | `94fe8ead493c7615df16c3c5ea7160ef9b715e434a43382414e5c6779ba38940` |
 | Actions zip itself | 117900 | `c8941c778b0bfa3ed657cc3074fc59da56d64d3888114497d3f13f0504efdc1b` |
 
-This is the CI-built dylib plus its loader, not a signed/installed IPA and not a new loader. Packaging it into the operator's usual signing and injection workflow is still required. Earlier v8.3 dylib/artifacts and guides were left unchanged.
+The CI-built dylib was then packaged into an unsigned IPA at `8bp_build/patched/8BallPool_56.36.1_DynamicProbeV8_4_0_R4TableAnalysis_UNSIGNED.ipa` (100,423,921 bytes; SHA-256 `4644dbc34a4af96d101e1bc2125a8fedb0281037140956d34faa60debc626495`). The previous operator-delivered v8.3 unsigned IPA was the source; only `Payload/pool.app/Frameworks/EightBallOffsetDump.dylib` was replaced. All 3,542 entries and their uncompressed bytes were read back from the new archive; the other 3,541 entries and all unchanged packaging metadata were verified unchanged. The embedded dylib is 363,152 bytes with SHA-256 `ffdce90613d8be08a9b481b33325e9e21a208bd5c202ba0f76e19ee5a55f65cd`, matching the actions artifact. The packaging manifest is `8bp_build/artifact_v8_4_0_r4a/package_manifest.json`.
+
+The IPA is **unsigned for device installation**. It has not been signed with an operator identity, installed or run, and the workspace contains no signing credentials. The operator's usual signing/install step is still required. Earlier v8.3 dylib/artifacts and guides were left unchanged.
 
 ## Device validation checklist — pending
 
