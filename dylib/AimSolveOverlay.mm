@@ -1,3 +1,7 @@
+// v8.4: R4A opt-in read-only table map beside guarded R3 spin/English,
+// retained v7 automatic aim and R2 configurable power for 8BP 56.36.1.
+// R4 lives in TableAnalysisOverlay.mm and writes no game memory.
+//
 // v8.3: guarded R3 spin/English beside retained v7 automatic aim and R2
 // configurable power for 8BP 56.36.1. This is the only translation unit
 // allowed to write game memory, and aim/power/spin cannot be armed together.
@@ -23,6 +27,8 @@
 #include "AimGeometry.h"
 #include "PowerControl.h"
 #include "SpinControl.h"
+#include "ProbeIdentity.h"
+#include "TableAnalysisOverlay.h"
 
 #include <atomic>
 #include <cmath>
@@ -463,9 +469,17 @@ static NSMutableDictionary *V7Event(NSString *name) {
     gV7EventSeq++;
     return [@{@"seq": @(gV7EventSeq),
               @"event": name,
-              @"product": @"EightBallDynamicProbe-v8.2.0-PowerAim",
+              @"product": @EIGHTBALL_PROBE_PRODUCT,
               @"sessionIdHex": [NSString stringWithFormat:@"%016llx", (unsigned long long)gV7SessionId]}
             mutableCopy];
+}
+
+// R4 shares this fd, sequence and product identity. Both callers run on the
+// probe's main-thread timer, so the append order needs no additional lock.
+void EightBallV7WriteAuxEvent(NSString *eventName, NSDictionary *fields) {
+    NSMutableDictionary *event = V7Event(eventName);
+    if (fields) [event addEntriesFromDictionary:fields];
+    V7WriteEvent(event);
 }
 
 // ---------------------------------------------------------------------------
@@ -763,6 +777,7 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
 @property (nonatomic, assign) BOOL powerTestEnabled;
 @property (nonatomic, assign) BOOL spinTestEnabled;
 @property (nonatomic, assign) BOOL dryRun;
+@property (nonatomic, assign) BOOL aimTrialWasDryRun;
 @property (nonatomic, assign) int targetBallNumber;
 @property (nonatomic, assign) int pocketIndex;
 @property (nonatomic, assign) int powerTargetPercent;
@@ -855,12 +870,12 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
 
 - (void)logSessionConfiguration {
     NSMutableDictionary *event = V7Event(@"session_configured");
-    event[@"probeVersion"] = @"8.3.0";
-    event[@"eventSchema"] = @7;
+    event[@"probeVersion"] = @EIGHTBALL_PROBE_VERSION;
+    event[@"eventSchema"] = @EIGHTBALL_EVENT_SCHEMA;
     event[@"traceMagic"] = @"8BPTRC04";
     event[@"traceFormatVersion"] = @(kProbeFormatVersion);
     event[@"traceRecordBytes"] = @(sizeof(ProbeRecord));
-    event[@"mode"] = @"automatic_direct_pot_aim_guarded_r2_power_and_guarded_r3_spin";
+    event[@"mode"] = @"automatic_direct_pot_aim_guarded_r2_power_guarded_r3_spin_and_opt_in_read_only_r4_table_map";
     event[@"solverVersion"] = @"ghost_ball_centerline_v1";
     event[@"targetField"] = @"VisualGuide.guideAimAngle";
     event[@"targetFieldOffset"] = @"0x28";
@@ -894,7 +909,12 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
     event[@"defaultAimTestEnabled"] = @NO;
     event[@"defaultDryRun"] = @NO;
     event[@"runtimeFeatures"] = @[@"v7_1_automatic_aim", @"r2_guarded_configurable_power",
-                                  @"r3_guarded_configurable_spin"];
+                                  @"r3_guarded_configurable_spin", @"r4a_read_only_table_analysis"];
+    event[@"r4DefaultEnabled"] = @NO;
+    event[@"r4WritesGameMemory"] = @NO;
+    event[@"r4IndependentOfMaster"] = @YES;
+    event[@"r4Prediction"] = @NO;
+    event[@"r4RenderPolicy"] = @"top_down_physics_coordinate_plot_plus_Y_up_not_projected_onto_game_screen";
     event[@"powerMode"] = @"r2_guarded_configurable_power_normalized";
     event[@"powerTargetField"] = @"VisualCue.mPower";
     event[@"powerTargetFieldOffset"] = @"0x3f0";
@@ -943,7 +963,9 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
 }
 
 - (NSString *)currentKindName {
-    return self.dryRun ? @"control_no_write" : @"auto_aim_write";
+    // The kind is fixed at arm time. A later dry-run toggle or master-off must
+    // not relabel the evidence for a trial that already happened.
+    return self.aimTrialWasDryRun ? @"control_no_write" : @"auto_aim_write";
 }
 
 - (NSString *)readyStatus {
@@ -1067,6 +1089,7 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
             return;
         }
         _aimTestEnabled = YES;
+        _aimTrialWasDryRun = self.dryRun;
         self.phase = EightBallTrialPhaseArmed;
         self.trialId++;
         self.hasRequestedAngle = NO;
@@ -1158,7 +1181,10 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
     _dryRun = dryRun;
     self.statusText = [self readyStatus];
     NSMutableDictionary *change = V7Event(@"mode_selected");
-    change[@"kind"] = [self currentKindName];
+    // This event selects the aim arm's dry-run policy; no aim trial is armed.
+    // Keep its kind neutral and let a later trial_armed record carry the kind
+    // captured for that actual trial.
+    change[@"kind"] = @"control_no_write";
     change[@"dryRun"] = @(dryRun);
     change[@"sampleNo"] = @(self.lastSampleNo);
     change[@"monotonicNs"] = @(self.lastMonoNs);
@@ -2670,6 +2696,8 @@ static UIColor *V7Color(uint32_t rgb, CGFloat alpha) {
 @property (nonatomic, strong) EightBallV7Experiment *experiment;
 @property (nonatomic, strong) UIButton *iconButton;
 @property (nonatomic, strong) UIView *panelView;
+@property (nonatomic, strong) UISwitch *r4Switch;
+@property (nonatomic, strong) UILabel *r4StatusLabel;
 @property (nonatomic, strong) UISwitch *masterSwitch;
 @property (nonatomic, strong) UISwitch *aimSwitch;
 @property (nonatomic, strong) UISwitch *powerSwitch;
@@ -2755,6 +2783,10 @@ static UIColor *V7Color(uint32_t rgb, CGFloat alpha) {
         __strong typeof(weakSelf) strongSelf = weakSelf;
         if (strongSelf) [strongSelf refreshUI];
     };
+    EightBallR4SetChangeHandler(^{
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (strongSelf) [strongSelf refreshUI];
+    });
 
     UIButton *icon = [UIButton buttonWithType:UIButtonTypeCustom];
     icon.frame = CGRectMake(0, 0, kV7IconSize, kV7IconSize);
@@ -2777,6 +2809,18 @@ static UIColor *V7Color(uint32_t rgb, CGFloat alpha) {
     [icon addGestureRecognizer:pan];
     self.iconButton = icon;
     [self.view addSubview:icon];
+
+    // R4 is a display-only subview behind the control icon and panel. Its
+    // hitTest is disabled, so it cannot intercept game touches.
+    UIView *r4Map = EightBallR4CreateView();
+    r4Map.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view insertSubview:r4Map atIndex:0];
+    [NSLayoutConstraint activateConstraints:@[
+        [r4Map.leadingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.leadingAnchor constant:8.0],
+        [r4Map.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:8.0],
+        [r4Map.widthAnchor constraintEqualToConstant:300.0],
+        [r4Map.heightAnchor constraintEqualToConstant:176.0],
+    ]];
 
     UIColor *accent = V7Color(0x39d6cb, 1.0);
     UIColor *primaryText = V7Color(0xf2f6fa, 1.0);
@@ -2832,7 +2876,9 @@ static UIColor *V7Color(uint32_t rgb, CGFloat alpha) {
     headerRow.spacing = 8.0;
     UILabel *title = [self labelWithText:@"8BP AIM/POWER/SPIN" font:headerFont color:primaryText];
     [title setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
-    UILabel *version = [self labelWithText:@"v8.3.0" font:versionFont color:accent];
+    UILabel *version = [self labelWithText:[NSString stringWithFormat:@"v%s", EIGHTBALL_PROBE_VERSION]
+                                      font:versionFont
+                                     color:accent];
     [version setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
     UIButton *close = [UIButton buttonWithType:UIButtonTypeSystem];
     close.translatesAutoresizingMaskIntoConstraints = NO;
@@ -2854,6 +2900,39 @@ static UIColor *V7Color(uint32_t rgb, CGFloat alpha) {
     [divider.heightAnchor constraintEqualToConstant:1.0].active = YES;
     [rootStack addArrangedSubview:divider];
     [rootStack addArrangedSubview:controlsScroll];
+
+    UILabel *r4Section = [self labelWithText:@"R4 TABLE ANALYSIS - READ ONLY" font:sectionFont color:accent];
+    [stack addArrangedSubview:r4Section];
+
+    UIStackView *r4Row = [[UIStackView alloc] init];
+    r4Row.axis = UILayoutConstraintAxisHorizontal;
+    r4Row.alignment = UIStackViewAlignmentCenter;
+    UILabel *r4Label = [self labelWithText:@"Live table map" font:rowFont color:primaryText];
+    [r4Label setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
+    UISwitch *r4Toggle = [[UISwitch alloc] init];
+    r4Toggle.onTintColor = accent;
+    r4Toggle.on = EightBallR4IsEnabled();
+    r4Toggle.accessibilityLabel = @"Live read-only table analysis map, independent of Master Enable";
+    r4Toggle.accessibilityIdentifier = @"r4.table.toggle";
+    [r4Toggle addTarget:self action:@selector(tableAnalysisChanged:) forControlEvents:UIControlEventValueChanged];
+    self.r4Switch = r4Toggle;
+    [r4Row addArrangedSubview:r4Label];
+    [r4Row addArrangedSubview:r4Toggle];
+    [stack addArrangedSubview:r4Row];
+
+    UILabel *r4Status = [self labelWithText:EightBallR4StatusLine() font:smallFont color:secondaryText];
+    r4Status.numberOfLines = 0;
+    r4Status.lineBreakMode = NSLineBreakByWordWrapping;
+    r4Status.accessibilityIdentifier = @"r4.table.status";
+    self.r4StatusLabel = r4Status;
+    [stack addArrangedSubview:r4Status];
+
+    UILabel *r4Hint = [self labelWithText:@"Observed positions and recent trails only. Independent of Master; never predicts or writes."
+                                      font:smallFont
+                                     color:secondaryText];
+    r4Hint.numberOfLines = 0;
+    r4Hint.lineBreakMode = NSLineBreakByWordWrapping;
+    [stack addArrangedSubview:r4Hint];
 
     UIStackView *masterRow = [[UIStackView alloc] init];
     masterRow.axis = UILayoutConstraintAxisHorizontal;
@@ -3147,6 +3226,8 @@ static UIColor *V7Color(uint32_t rgb, CGFloat alpha) {
     self.powerSwitch.on = experiment.powerTestEnabled;
     self.spinSwitch.on = experiment.spinPhase != EightBallSpinPhaseIdle || experiment.spinTestEnabled;
     self.dryRunSwitch.on = experiment.dryRun;
+    self.r4Switch.on = EightBallR4IsEnabled();
+    self.r4StatusLabel.text = EightBallR4StatusLine();
     self.powerValueLabel.text = [NSString stringWithFormat:@"%d%%", experiment.powerTargetPercent];
     self.powerValueLabel.accessibilityValue = [NSString stringWithFormat:@"%d percent power", experiment.powerTargetPercent];
     self.spinValueLabel.text = [NSString stringWithFormat:@"SIDE %+d%%   VERT %+d%%",
@@ -3191,6 +3272,11 @@ static UIColor *V7Color(uint32_t rgb, CGFloat alpha) {
 
 - (void)masterChanged:(UISwitch *)sender {
     self.experiment.masterEnabled = sender.isOn;
+    [self refreshUI];
+}
+
+- (void)tableAnalysisChanged:(UISwitch *)sender {
+    EightBallR4SetEnabled(sender.isOn);
     [self refreshUI];
 }
 
@@ -3442,6 +3528,7 @@ void EightBallV7Configure(NSString *directory, NSString *stamp, uint64_t session
     if (!gV7Experiment) gV7Experiment = [[EightBallV7Experiment alloc] init];
     gV7EventSeq = 0;
     [gV7Experiment logSessionConfiguration];
+    EightBallR4Configure(directory, stamp, sessionId);
 }
 
 NSString *EightBallV7EventFileName(void) {
@@ -3457,4 +3544,6 @@ void EightBallV7InstallOverlay(void) {
 void EightBallV7ProcessRecord(ProbeRecord &rec) {
     EightBallV7Experiment *experiment = gV7Experiment;
     if (experiment) [experiment processRecord:rec];
+    // R4 is independent of Master, aim/power/spin arm state and dry-run.
+    EightBallR4ProcessRecord(rec);
 }

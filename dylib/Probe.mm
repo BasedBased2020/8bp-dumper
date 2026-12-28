@@ -14,6 +14,7 @@
 #import <dispatch/dispatch.h>
 
 #include "ProbeLayout.h"
+#include "ProbeIdentity.h"
 
 #include <cmath>
 #include <algorithm>
@@ -529,8 +530,9 @@ static void WriteSessionInfo(void) {
     NSISO8601DateFormatter *formatter = [[NSISO8601DateFormatter alloc] init];
     NSString *started = [formatter stringFromDate:[NSDate date]];
     NSDictionary *info = @{
-        @"product": @"EightBallDynamicProbe-v8.2.0-PowerAim",
-        @"probeVersion": @"8.2.0",
+        @"product": @EIGHTBALL_PROBE_PRODUCT,
+        @"probeVersion": @EIGHTBALL_PROBE_VERSION,
+        @"eventSchema": @EIGHTBALL_EVENT_SCHEMA,
         @"formatVersion": @(kProbeFormatVersion),
         @"headerBytes": @(sizeof(ProbeFileHeader)),
         @"recordBytes": @(sizeof(ProbeRecord)),
@@ -539,9 +541,11 @@ static void WriteSessionInfo(void) {
         @"startedUTC": started ?: @"",
         @"tracePrefix": [@"8bp_trace_" stringByAppendingString:gSessionStamp ?: @""],
         @"eventLog": EightBallV7EventFileName(),
-        @"controlMode": @"automatic-direct-pot-aim-and-guarded-r2-configurable-power",
-        @"writeTarget": @"VisualGuide.guideAimAngle (guideAddress+0x28) for v7 aim only, or VisualCue.mPower (cueAddress+0x3f0) through the original setPower method for R2 power only; never both in one trial",
+        @"controlMode": @"automatic_direct_pot_aim_guarded_r2_power_guarded_r3_spin_and_opt_in_read_only_r4_table_map",
+        @"writeTarget": @"VisualGuide.guideAimAngle (guideAddress+0x28) for v7 aim; VisualCue.mPower (cueAddress+0x3f0) through the original setPower method for R2; R3 interposes the original VisualEnglishControl updateEnglish:/setEnglish: arguments for the trial control and makes no direct memory stores. Aim, power and spin cannot be armed together.",
         @"powerGuard": @"After one guarded target store, original -[VisualCue setPower:] calls for the exact trial cue are redirected to the selected target until launch or timeout.",
+        @"spinGuard": @"R3 lazily interposes the original VisualEnglishControl updateEnglish:/setEnglish: methods for the exact trial control and redirects their value argument to the selected in-disk vector until launch, cancel, master-off or inactivity timeout.",
+        @"tableAnalysis": @"R4A is an opt-in, default-off, read-only top-down physics-coordinate map of sampled balls and live table geometry. It has no prediction, aim solution or game-memory writes and is independent of Master Enable. Its colored trails and rings show observed motion only.",
         @"defaultAllWritesDisabled": @YES,
         @"send": @"Send the .bin trace files, session.json, and the matching 8bp_v8_events_*.jsonl.",
     };

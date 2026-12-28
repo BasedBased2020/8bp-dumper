@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build the v8.3 probe: R3 configurable spin/English, R2 configurable power, and retained v7 aim overlay as an arm64 iOS dylib.
+# Build the v8.4 probe: opt-in R4A read-only table map beside R3 spin/English, R2 power and retained v7 aim.
 # Needs macOS + Xcode command-line tools. No Theos required.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -16,6 +16,7 @@ xcrun --sdk iphoneos clang++ \
   -dynamiclib \
   Probe.mm \
   AimSolveOverlay.mm \
+  TableAnalysisOverlay.mm \
   -framework Foundation \
   -framework UIKit \
   -install_name @executable_path/Frameworks/EightBallOffsetDump.dylib \
