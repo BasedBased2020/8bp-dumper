@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build v8.7.0 Engineered Guidelines: one opt-in read-only switch for observed trails, pre-shot all-ball predicted paths and ball-coloured endpoint markers (filled solids 1-8/cue, outline-only stripes 9-15), beside R3 spin/English, R2 power and retained v7 aim. R4F visible-ball projection calibration and all game-write protections are unchanged.
+# Build v8.8.0 Engineered Guidelines: the same one opt-in read-only switch now keeps its last valid pre-shot paths, enlarged ball-coloured endpoint markers and legal/illegal predicted pocket rings pinned through release, motion and the opponent turn. Filled solids 1-8/cue and outline-only stripes 9-15 keep their identity colours. Observed trails and live motion forecast still join during motion. R3 spin/English, R2 power, retained v7 aim, R4F calibration and all game-write protections are unchanged.
 # Needs macOS + Xcode command-line tools. No Theos required.
 set -euo pipefail
 cd "$(dirname "$0")"

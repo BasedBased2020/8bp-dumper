@@ -337,6 +337,266 @@ static void TestRejectedInputClearsEveryResult() {
     PredictEngineeredGuidelines(good, 0.2, 0.30, NULL); // Null output is a safe no-op.
 }
 
+static void TestEnlargedMarkersAndPocketZoneMeasurements() {
+    // v8.8.0 enlarges the endpoint circles without changing identity styling.
+    CHECK(kGuidelineEndpointFilledRadiusPoints == 6.2);
+    CHECK(kGuidelineEndpointOutlineRadiusPoints == 7.4);
+    CHECK(kGuidelineEndpointOutlineStrokePoints == 2.6);
+    CHECK(kGuidelineEndpointFilledRadiusPoints > 3.1);
+    CHECK(kGuidelineEndpointOutlineRadiusPoints > 4.2);
+    CHECK(kGuidelineEndpointOutlineStrokePoints > 1.9);
+    CHECK(kGuidelineEndpointFilledRadiusPoints == 2.0 * 3.1);
+    CHECK(kGuidelineEndpointOutlineRadiusPoints > kGuidelineEndpointFilledRadiusPoints);
+    CHECK(kGuidelinePocketGreenRadiusPoints == 20.5);
+    CHECK(kGuidelinePocketGreenWithRedRadiusPoints == 16.5);
+    CHECK(kGuidelinePocketRedRadiusPoints == 22.0);
+    CHECK(kGuidelinePocketZoneStrokePoints == 3.4);
+    CHECK(kGuidelinePocketGreenWithRedRadiusPoints < kGuidelinePocketGreenRadiusPoints);
+    CHECK(kGuidelinePocketGreenRadiusPoints < kGuidelinePocketRedRadiusPoints);
+    CHECK(kGuidelinePocketZoneStrokePoints > kGuidelineEndpointOutlineStrokePoints);
+    for (int n = 0; n <= 8; n++) CHECK(GuidelineMarkerStyleForBall(n) == kGuidelineMarkerFilled);
+    for (int n = 9; n <= 15; n++) CHECK(GuidelineMarkerStyleForBall(n) == kGuidelineMarkerOutline);
+}
+
+static void TestOwnershipVocabulary() {
+    CHECK(GuidelineGroupFromClassification(1.0) == kGuidelineGroupSolids);
+    CHECK(GuidelineGroupFromClassification(2.0) == kGuidelineGroupStripes);
+    CHECK(GuidelineGroupFromClassification(0.0) == kGuidelineGroupOpenOrUnassigned);
+    CHECK(GuidelineGroupFromClassification(3.0) == kGuidelineGroupOpenOrUnassigned);
+    CHECK(GuidelineGroupFromClassification(4.0) == kGuidelineGroupOpenOrUnassigned);
+    CHECK(GuidelineGroupFromClassification(-1.0) == kGuidelineGroupOpenOrUnassigned);
+    CHECK(GuidelineGroupFromClassification(std::numeric_limits<double>::quiet_NaN()) ==
+          kGuidelineGroupOpenOrUnassigned);
+    CHECK(GuidelineGroupForBallNumber(0) == kGuidelineGroupOpenOrUnassigned);
+    for (int n = 1; n <= 7; n++) CHECK(GuidelineGroupForBallNumber(n) == kGuidelineGroupSolids);
+    CHECK(GuidelineGroupForBallNumber(8) == kGuidelineGroupOpenOrUnassigned);
+    for (int n = 9; n <= 15; n++) CHECK(GuidelineGroupForBallNumber(n) == kGuidelineGroupStripes);
+    CHECK(GuidelineGroupForBallNumber(16) == kGuidelineGroupOpenOrUnassigned);
+    CHECK(std::string(GuidelineGroupName(kGuidelineGroupOpenOrUnassigned)) == "open_or_unassigned");
+    CHECK(std::string(GuidelineGroupName(kGuidelineGroupSolids)) == "solids");
+    CHECK(std::string(GuidelineGroupName(kGuidelineGroupStripes)) == "stripes");
+    CHECK(std::string(GuidelineGroupName(999)) == "open_or_unassigned");
+    CHECK(std::string(GuidelinePocketZoneName(0)) == "none");
+    CHECK(std::string(GuidelinePocketZoneName(1)) == "legal");
+    CHECK(std::string(GuidelinePocketZoneName(2)) == "illegal");
+    CHECK(std::string(GuidelinePocketZoneName(3)) == "legal_and_illegal");
+    CHECK(std::string(GuidelinePocketZoneName(3 | 0xF0)) == "legal_and_illegal");
+    CHECK(std::string(GuidelinePocketZoneName(4)) == "none");
+}
+
+static void TestPocketZonesFollowShooterOwnership() {
+    Snapshot s = Empty();
+    AddBall(s, 0, -30.0, 20.0);
+    AddBall(s, 1, -60.0, 30.0);
+    AddBall(s, 2, -80.0, 20.0);
+    AddBall(s, 8, 0.0, 35.0);
+    AddBall(s, 9, 60.0, -30.0);
+    AddBall(s, 10, 80.0, -20.0);
+    const Analysis a = Analyze(s);
+    PreShotForecast f = Predict(a, 0.37, 0.0);
+    CHECK(f.valid && f.onTableCount == 6);
+    // Keep real resting paths, then mark six candidate cases explicitly so
+    // every legality branch is tested without depending on a lucky bank shot.
+    f.paths[1].outcome = kForecastPocketCandidate;
+    f.paths[1].pocketIndex = 0; // solid, legal to solids
+    f.paths[9].outcome = kForecastPocketCandidate;
+    f.paths[9].pocketIndex = 1; // stripe, illegal to solids
+    f.paths[8].outcome = kForecastPocketCandidate;
+    f.paths[8].pocketIndex = 2; // eight while solids remain, illegal
+    f.paths[0].outcome = kForecastPocketCandidate;
+    f.paths[0].pocketIndex = 3; // cue scratch, always illegal
+    f.paths[2].outcome = kForecastPocketCandidate;
+    f.paths[2].pocketIndex = 4; // solid, legal
+    f.paths[10].outcome = kForecastPocketCandidate;
+    f.paths[10].pocketIndex = 4; // stripe, illegal; same pocket has both
+    f.pocketCandidateCount = 6;
+    AnnotateGuidelinePocketZones(&f, a.geometry, kGuidelineGroupSolids);
+    CHECK(f.pocketZoneRulesEvaluated && !f.pocketZoneOpenTable && !f.pocketZoneEightLegal);
+    CHECK(f.pocketZoneShooterGroup == kGuidelineGroupSolids);
+    CHECK(f.legalPocketCandidateCount == 2 && f.illegalPocketCandidateCount == 4);
+    CHECK(f.pocketZoneMask[0] == kGuidelinePocketZoneLegal);
+    CHECK(f.pocketZoneMask[1] == kGuidelinePocketZoneIllegal);
+    CHECK(f.pocketZoneMask[2] == kGuidelinePocketZoneIllegal);
+    CHECK(f.pocketZoneMask[3] == kGuidelinePocketZoneIllegal);
+    CHECK(f.pocketZoneMask[4] == (kGuidelinePocketZoneLegal | kGuidelinePocketZoneIllegal));
+    CHECK(f.pocketZoneMask[5] == kGuidelinePocketZoneNone);
+    for (int p = 0; p < kMaxPockets; p++) {
+        CHECK(f.pocketZoneCenters[p].x == a.geometry.pocketCenters[p].x);
+        CHECK(f.pocketZoneCenters[p].y == a.geometry.pocketCenters[p].y);
+    }
+    // Repeating the same annotation is idempotent.
+    const PreShotForecast once = f;
+    AnnotateGuidelinePocketZones(&f, a.geometry, kGuidelineGroupSolids);
+    CHECK(std::memcmp(&once, &f, sizeof(f)) == 0);
+    // The same physical rollout flips colours when the shooter owns stripes.
+    AnnotateGuidelinePocketZones(&f, a.geometry, kGuidelineGroupStripes);
+    CHECK(f.pocketZoneShooterGroup == kGuidelineGroupStripes);
+    CHECK(!f.pocketZoneOpenTable && !f.pocketZoneEightLegal);
+    CHECK(f.legalPocketCandidateCount == 2 && f.illegalPocketCandidateCount == 4);
+    CHECK(f.pocketZoneMask[0] == kGuidelinePocketZoneIllegal);
+    CHECK(f.pocketZoneMask[1] == kGuidelinePocketZoneLegal);
+    CHECK(f.pocketZoneMask[2] == kGuidelinePocketZoneIllegal);
+    CHECK(f.pocketZoneMask[3] == kGuidelinePocketZoneIllegal);
+    CHECK(f.pocketZoneMask[4] == (kGuidelinePocketZoneLegal | kGuidelinePocketZoneIllegal));
+    CHECK(f.pocketZoneMask[5] == kGuidelinePocketZoneNone);
+    // Open table: any coloured ball is a legal object; eight and scratch are not.
+    AnnotateGuidelinePocketZones(&f, a.geometry, kGuidelineGroupOpenOrUnassigned);
+    CHECK(f.pocketZoneRulesEvaluated && f.pocketZoneOpenTable && !f.pocketZoneEightLegal);
+    CHECK(f.pocketZoneShooterGroup == kGuidelineGroupOpenOrUnassigned);
+    CHECK(f.legalPocketCandidateCount == 4 && f.illegalPocketCandidateCount == 2);
+    CHECK(f.pocketZoneMask[0] == kGuidelinePocketZoneLegal);
+    CHECK(f.pocketZoneMask[1] == kGuidelinePocketZoneLegal);
+    CHECK(f.pocketZoneMask[2] == kGuidelinePocketZoneIllegal);
+    CHECK(f.pocketZoneMask[3] == kGuidelinePocketZoneIllegal);
+    CHECK(f.pocketZoneMask[4] == kGuidelinePocketZoneLegal); // both coloured on an open table
+    // Unrecognised ownership is open; invalid pointers and invalid forecasts
+    // fail closed and never retain stale rings from an earlier annotation.
+    AnnotateGuidelinePocketZones(&f, a.geometry, 999);
+    CHECK(f.pocketZoneShooterGroup == kGuidelineGroupOpenOrUnassigned && f.pocketZoneOpenTable);
+    CHECK(f.legalPocketCandidateCount == 4 && f.illegalPocketCandidateCount == 2);
+    AnnotateGuidelinePocketZones(NULL, a.geometry, kGuidelineGroupSolids);
+    f.valid = false;
+    AnnotateGuidelinePocketZones(&f, a.geometry, kGuidelineGroupSolids);
+    CHECK(!f.pocketZoneRulesEvaluated && !f.pocketZoneOpenTable && !f.pocketZoneEightLegal);
+    CHECK(f.pocketZoneShooterGroup == kGuidelineGroupOpenOrUnassigned);
+    CHECK(f.legalPocketCandidateCount == 0 && f.illegalPocketCandidateCount == 0);
+    for (int p = 0; p < kMaxPockets; p++) {
+        CHECK(f.pocketZoneMask[p] == 0);
+        CHECK(f.pocketZoneCenters[p].x == 0.0 && f.pocketZoneCenters[p].y == 0.0);
+    }
+    f.valid = true;
+    TableGeometry bad = a.geometry;
+    bad.pocketCenters[2].x = std::numeric_limits<double>::quiet_NaN();
+    AnnotateGuidelinePocketZones(&f, bad, kGuidelineGroupStripes);
+    CHECK(!f.pocketZoneRulesEvaluated && f.legalPocketCandidateCount == 0 &&
+          f.illegalPocketCandidateCount == 0);
+    for (int p = 0; p < kMaxPockets; p++) CHECK(f.pocketZoneMask[p] == 0);
+}
+
+static void TestEightBecomesLegalOnlyAfterGroupCleared() {
+    Snapshot s = Empty();
+    AddBall(s, 0, -30.0, 20.0);
+    AddBall(s, 8, 0.0, 35.0);
+    AddBall(s, 9, 60.0, -30.0);
+    const Analysis a = Analyze(s);
+    PreShotForecast f = Predict(a, 0.37, 0.0);
+    CHECK(f.valid && f.paths[8].hasPath && !f.paths[1].hasPath);
+    f.paths[8].outcome = kForecastPocketCandidate;
+    f.paths[8].pocketIndex = 2;
+    f.paths[9].outcome = kForecastPocketCandidate;
+    f.paths[9].pocketIndex = 1;
+    f.paths[0].outcome = kForecastPocketCandidate;
+    f.paths[0].pocketIndex = 3;
+    f.pocketCandidateCount = 3;
+    // All seven solids are off table at rollout start: eight is legal to solids.
+    // The opponent's stripe is still illegal on this shot.
+    AnnotateGuidelinePocketZones(&f, a.geometry, kGuidelineGroupSolids);
+    CHECK(f.pocketZoneRulesEvaluated && !f.pocketZoneOpenTable && f.pocketZoneEightLegal);
+    CHECK(f.legalPocketCandidateCount == 1 && f.illegalPocketCandidateCount == 2);
+    CHECK(f.pocketZoneMask[2] == kGuidelinePocketZoneLegal);
+    CHECK(f.pocketZoneMask[1] == kGuidelinePocketZoneIllegal);
+    CHECK(f.pocketZoneMask[3] == kGuidelinePocketZoneIllegal);
+    // Stripes remain on table, so the eight is not yet legal to stripes.
+    AnnotateGuidelinePocketZones(&f, a.geometry, kGuidelineGroupStripes);
+    CHECK(!f.pocketZoneEightLegal);
+    CHECK(f.legalPocketCandidateCount == 1 && f.illegalPocketCandidateCount == 2);
+    CHECK(f.pocketZoneMask[1] == kGuidelinePocketZoneLegal);
+    CHECK(f.pocketZoneMask[2] == kGuidelinePocketZoneIllegal);
+    CHECK(f.pocketZoneMask[3] == kGuidelinePocketZoneIllegal);
+    // Open table does not promote the eight even when one group is absent.
+    AnnotateGuidelinePocketZones(&f, a.geometry, kGuidelineGroupOpenOrUnassigned);
+    CHECK(f.pocketZoneOpenTable && !f.pocketZoneEightLegal);
+    CHECK(f.legalPocketCandidateCount == 1 && f.illegalPocketCandidateCount == 2);
+    CHECK(f.pocketZoneMask[2] == kGuidelinePocketZoneIllegal);
+    // Non-candidate outcomes never create a zone, even with a stale index.
+    f.paths[8].outcome = kForecastTimeLimit;
+    f.paths[9].outcome = kForecastRailUnresolved;
+    f.paths[0].outcome = kGuidelineResting;
+    AnnotateGuidelinePocketZones(&f, a.geometry, kGuidelineGroupSolids);
+    CHECK(f.pocketZoneEightLegal);
+    CHECK(f.legalPocketCandidateCount == 0 && f.illegalPocketCandidateCount == 0);
+    for (int p = 0; p < kMaxPockets; p++) CHECK(f.pocketZoneMask[p] == 0);
+    // Out-of-range candidate pocket indices are ignored, never written.
+    f.paths[8].outcome = kForecastPocketCandidate;
+    f.paths[8].pocketIndex = -1;
+    AnnotateGuidelinePocketZones(&f, a.geometry, kGuidelineGroupSolids);
+    CHECK(f.legalPocketCandidateCount == 0 && f.illegalPocketCandidateCount == 0);
+    f.paths[8].pocketIndex = kMaxPockets;
+    AnnotateGuidelinePocketZones(&f, a.geometry, kGuidelineGroupSolids);
+    CHECK(f.legalPocketCandidateCount == 0 && f.illegalPocketCandidateCount == 0);
+}
+
+static void TestPinSurvivesInvalidAimingAndAcceptsOnlyValidReplacement() {
+    Snapshot s = Empty();
+    AddBall(s, 0, -60.0, 0.0);
+    AddBall(s, 1, 80.0, 0.0);
+    const Analysis a = Analyze(s);
+    PreShotForecast first = Predict(a, 0.0, 0.20);
+    CHECK(first.valid);
+    AnnotateGuidelinePocketZones(&first, a.geometry, kGuidelineGroupOpenOrUnassigned);
+    PreShotForecast pin;
+    std::memset(&pin, 0xA5, sizeof(pin));
+    CHECK(CommitValidGuidelineForecast(&pin, &first));
+    CHECK(std::memcmp(&pin, &first, sizeof(pin)) == 0);
+    const PreShotForecast held = pin;
+
+    // Release, opponent turn and hold stop producing candidates; they do not
+    // call the pin's clear path. A rejected aiming candidate is also harmless.
+    Analysis broken = a;
+    broken.tracks[0].moving = true;
+    PreShotForecast rejected = Predict(broken, 0.4, 0.60);
+    CHECK(!rejected.valid);
+    CHECK(!CommitValidGuidelineForecast(&pin, &rejected));
+    CHECK(std::memcmp(&pin, &held, sizeof(pin)) == 0);
+    rejected.valid = false;
+    std::memset(&rejected.paths[0].end, 0x5A, 1);
+    rejected.problems = 0xDEADBEEF;
+    rejected.pathCount = 99;
+    CHECK(!CommitValidGuidelineForecast(&pin, &rejected));
+    CHECK(std::memcmp(&pin, &held, sizeof(pin)) == 0);
+    CHECK(!CommitValidGuidelineForecast(&pin, NULL));
+    CHECK(!CommitValidGuidelineForecast(NULL, &first));
+    CHECK(std::memcmp(&pin, &held, sizeof(pin)) == 0);
+
+    // A later valid aiming snapshot replaces the pin atomically.
+    PreShotForecast second = Predict(a, 0.12, 0.20);
+    CHECK(second.valid && second.aimRadians != first.aimRadians);
+    AnnotateGuidelinePocketZones(&second, a.geometry, kGuidelineGroupSolids);
+    CHECK(CommitValidGuidelineForecast(&pin, &second));
+    CHECK(std::memcmp(&pin, &second, sizeof(pin)) == 0);
+    CHECK(std::memcmp(&pin, &held, sizeof(pin)) != 0);
+    CHECK(pin.pocketZoneShooterGroup == kGuidelineGroupSolids);
+    CHECK(std::memcmp(&pin, &second, sizeof(pin)) == 0);
+    // Explicit off/reset lifetime is represented by clearing the owner.
+    std::memset(&pin, 0, sizeof(pin));
+    CHECK(!pin.valid && pin.pathCount == 0 && pin.pocketZoneShooterGroup == 0);
+}
+
+static void TestRealPocketCandidateGetsWarningThroughAnnotation() {
+    Snapshot s = Empty();
+    AddBall(s, 0, -60.0, 0.0);
+    const Analysis a = Analyze(s);
+    const double aim = std::atan2(-72.0, 60.0) + 2.0 * kPi; // into the bottom middle pocket
+    const PreShotForecast rolled = Predict(a, aim, 0.20);
+    CHECK(rolled.valid && rolled.completed && rolled.pocketCandidateCount == 1);
+    CHECK(rolled.paths[0].hasPath && rolled.paths[0].outcome == kForecastPocketCandidate);
+    CHECK(rolled.paths[0].pocketIndex == 1);
+    // Raw prediction has no ownership input and therefore no visual verdict.
+    CHECK(rolled.pocketZoneShooterGroup == 0 && !rolled.pocketZoneRulesEvaluated);
+    CHECK(rolled.legalPocketCandidateCount == 0 && rolled.illegalPocketCandidateCount == 0);
+    PreShotForecast annotated = rolled;
+    AnnotateGuidelinePocketZones(&annotated, a.geometry, kGuidelineGroupOpenOrUnassigned);
+    CHECK(annotated.pocketZoneRulesEvaluated && annotated.pocketZoneOpenTable);
+    CHECK(annotated.legalPocketCandidateCount == 0 && annotated.illegalPocketCandidateCount == 1);
+    CHECK(annotated.pocketZoneMask[1] == kGuidelinePocketZoneIllegal);
+    CHECK(annotated.pocketZoneMask[0] == 0 && annotated.pocketZoneMask[2] == 0);
+    AnnotateGuidelinePocketZones(&annotated, a.geometry, kGuidelineGroupStripes);
+    CHECK(annotated.pocketZoneRulesEvaluated && !annotated.pocketZoneOpenTable);
+    // A scratch is illegal regardless of the shooter's assigned group.
+    CHECK(annotated.legalPocketCandidateCount == 0 && annotated.illegalPocketCandidateCount == 1);
+    CHECK(annotated.pocketZoneMask[1] == kGuidelinePocketZoneIllegal);
+}
+
 int main() {
     TestLaunchRelationAndConstants();
     TestEndpointMarkerPolicy();
@@ -344,6 +604,12 @@ int main() {
     TestRollingCueKeepsUnstruckBallsResting();
     TestCollisionAwakensObjectAndEndsAtRest();
     TestRejectedInputClearsEveryResult();
+    TestEnlargedMarkersAndPocketZoneMeasurements();
+    TestOwnershipVocabulary();
+    TestPocketZonesFollowShooterOwnership();
+    TestEightBecomesLegalOnlyAfterGroupCleared();
+    TestPinSurvivesInvalidAimingAndAcceptsOnlyValidReplacement();
+    TestRealPocketCandidateGetsWarningThroughAnnotation();
     if (gFailures != 0) {
         std::printf("engineered_guidelines_test: %d checks, %d failures\n", gChecks, gFailures);
         return 1;

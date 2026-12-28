@@ -75,6 +75,18 @@ static const double kGuidelineMaxLaunchSpeed = EIGHTBALL_EG_MAX_LAUNCH_SPEED;
 static const double kGuidelineHorizon = EIGHTBALL_EG_HORIZON;
 static const int kGuidelineMaxSteps = (int)(kGuidelineHorizon / kForecastStepSeconds);
 
+// Render measurements in UIKit points for the v8.8.0 overlay. They are kept
+// here, beside the pure marker policy, so telemetry and drawing share one
+// definition. Pocket-zone rings surround the visible pocket opening and never
+// imply that a predicted pocket candidate is a guaranteed pot.
+static const double kGuidelineEndpointFilledRadiusPoints = 6.2;
+static const double kGuidelineEndpointOutlineRadiusPoints = 7.4;
+static const double kGuidelineEndpointOutlineStrokePoints = 2.6;
+static const double kGuidelinePocketGreenRadiusPoints = 20.5;
+static const double kGuidelinePocketGreenWithRedRadiusPoints = 16.5;
+static const double kGuidelinePocketRedRadiusPoints = 22.0;
+static const double kGuidelinePocketZoneStrokePoints = 3.4;
+
 // The observed first-frame velocities from fifteen shots in the supplied
 // v8.6.3 traces follow v = 663.06 * (1 - sqrt(1 - power)), the relation first
 // measured on the v6 catalogue. Power reaches 1.0 at 663.06 units/s.
@@ -105,6 +117,17 @@ struct PreShotForecast {
     int steps;
     double simulatedSeconds;
     ForecastTrajectory paths[kMaxBalls];
+    // Rule annotations for the six sampled pockets. These describe predicted
+    // pocket candidates, not probabilities. A pocket may carry both bits when
+    // the rollout predicts both a legal and an illegal ball entering it.
+    int pocketZoneShooterGroup;
+    bool pocketZoneRulesEvaluated;
+    bool pocketZoneOpenTable;
+    bool pocketZoneEightLegal;
+    int legalPocketCandidateCount;
+    int illegalPocketCandidateCount;
+    unsigned char pocketZoneMask[kMaxPockets];
+    Vec2 pocketZoneCenters[kMaxPockets];
 };
 
 namespace guideline_detail {
@@ -570,6 +593,130 @@ inline const char *GuidelineMarkerStyleName(int style) {
         case kGuidelineMarkerFilled: return "filled";
         case kGuidelineMarkerOutline: return "outline";
         default: return "none";
+    }
+}
+
+// The sampled player/opponent classification values use the same numeric
+// vocabulary as ProbeBall.classification: 1 is solids, 2 is stripes. Any other
+// value is treated as open/unassigned rather than guessing a private group.
+enum GuidelineBallGroup {
+    kGuidelineGroupOpenOrUnassigned = 0,
+    kGuidelineGroupSolids = 1,
+    kGuidelineGroupStripes = 2,
+};
+
+enum GuidelinePocketZoneBit {
+    kGuidelinePocketZoneNone = 0,
+    kGuidelinePocketZoneLegal = 1,
+    kGuidelinePocketZoneIllegal = 2,
+};
+
+inline int GuidelineGroupFromClassification(double classification) {
+    if (classification == 1.0) return kGuidelineGroupSolids;
+    if (classification == 2.0) return kGuidelineGroupStripes;
+    return kGuidelineGroupOpenOrUnassigned;
+}
+
+inline int GuidelineGroupForBallNumber(int number) {
+    if (number >= 1 && number <= 7) return kGuidelineGroupSolids;
+    if (number >= 9 && number <= 15) return kGuidelineGroupStripes;
+    return kGuidelineGroupOpenOrUnassigned;
+}
+
+inline const char *GuidelineGroupName(int group) {
+    switch (group) {
+        case kGuidelineGroupSolids: return "solids";
+        case kGuidelineGroupStripes: return "stripes";
+        default: return "open_or_unassigned";
+    }
+}
+
+inline const char *GuidelinePocketZoneName(int bits) {
+    switch (bits & (kGuidelinePocketZoneLegal | kGuidelinePocketZoneIllegal)) {
+        case kGuidelinePocketZoneLegal: return "legal";
+        case kGuidelinePocketZoneIllegal: return "illegal";
+        case (kGuidelinePocketZoneLegal | kGuidelinePocketZoneIllegal): return "legal_and_illegal";
+        default: return "none";
+    }
+}
+
+// The displayed pre-shot snapshot is a pin, not scratch storage. A rejected
+// aiming candidate must leave the previous valid snapshot byte-for-byte
+// intact; only a valid candidate atomically replaces it. The caller owns the
+// lifetime: switch off and session reset explicitly clear the pin instead.
+inline bool CommitValidGuidelineForecast(PreShotForecast *pin, const PreShotForecast *candidate) {
+    if (!pin || !candidate || !candidate->valid) return false;
+    std::memcpy(pin, candidate, sizeof(*pin));
+    return true;
+}
+
+// Classify the predicted pocket candidates for the shooter. The table is open
+// when the sampled group is zero: coloured balls are legal, the eight is not.
+// Once assigned, only the shooter's group is legal; the eight becomes legal
+// for annotation when none of that group was on table at rollout start. The
+// cue ball is always an illegal scratch. This deliberately does not promote
+// the eight mid-rollout after a predicted clearance of the last group ball.
+// The function is pure, idempotent and clears annotations on invalid output.
+inline void AnnotateGuidelinePocketZones(PreShotForecast *forecast,
+                                         const TableGeometry &geometry,
+                                         int shooterGroup) {
+    if (!forecast) return;
+    forecast->pocketZoneShooterGroup = kGuidelineGroupOpenOrUnassigned;
+    forecast->pocketZoneRulesEvaluated = false;
+    forecast->pocketZoneOpenTable = false;
+    forecast->pocketZoneEightLegal = false;
+    forecast->legalPocketCandidateCount = 0;
+    forecast->illegalPocketCandidateCount = 0;
+    for (int p = 0; p < kMaxPockets; p++) {
+        forecast->pocketZoneMask[p] = kGuidelinePocketZoneNone;
+        forecast->pocketZoneCenters[p] = (Vec2){0.0, 0.0};
+    }
+    if (!forecast->valid) return;
+    if (shooterGroup != kGuidelineGroupSolids && shooterGroup != kGuidelineGroupStripes) {
+        shooterGroup = kGuidelineGroupOpenOrUnassigned;
+    }
+    int remaining[kMaxPockets] = {};
+    for (int p = 0; p < geometry.pocketCount && p < kMaxPockets; p++) {
+        if (!IsFinitePoint(geometry.pocketCenters[p])) return;
+    }
+    for (int n = 0; n < kMaxBalls; n++) {
+        const ForecastTrajectory &path = forecast->paths[n];
+        if (!path.hasPath || path.number != n) continue;
+        const int group = GuidelineGroupForBallNumber(n);
+        if (group == kGuidelineGroupSolids) remaining[kGuidelineGroupSolids]++;
+        if (group == kGuidelineGroupStripes) remaining[kGuidelineGroupStripes]++;
+    }
+    const bool open = shooterGroup == kGuidelineGroupOpenOrUnassigned;
+    const bool eightLegal = !open && remaining[shooterGroup] == 0;
+    forecast->pocketZoneShooterGroup = shooterGroup;
+    forecast->pocketZoneRulesEvaluated = true;
+    forecast->pocketZoneOpenTable = open;
+    forecast->pocketZoneEightLegal = eightLegal;
+    for (int p = 0; p < geometry.pocketCount && p < kMaxPockets; p++) {
+        forecast->pocketZoneCenters[p] = geometry.pocketCenters[p];
+    }
+    for (int n = 0; n < kMaxBalls; n++) {
+        const ForecastTrajectory &path = forecast->paths[n];
+        if (!path.hasPath || path.number != n || path.outcome != kForecastPocketCandidate) continue;
+        if (path.pocketIndex < 0 || path.pocketIndex >= geometry.pocketCount ||
+            path.pocketIndex >= kMaxPockets) continue;
+        bool legal = false;
+        if (n == 0) {
+            legal = false;
+        } else if (n == 8) {
+            legal = eightLegal;
+        } else if (open) {
+            legal = GuidelineGroupForBallNumber(n) != kGuidelineGroupOpenOrUnassigned;
+        } else {
+            legal = GuidelineGroupForBallNumber(n) == shooterGroup;
+        }
+        if (legal) {
+            forecast->pocketZoneMask[path.pocketIndex] |= kGuidelinePocketZoneLegal;
+            forecast->legalPocketCandidateCount++;
+        } else {
+            forecast->pocketZoneMask[path.pocketIndex] |= kGuidelinePocketZoneIllegal;
+            forecast->illegalPocketCandidateCount++;
+        }
     }
 }
 

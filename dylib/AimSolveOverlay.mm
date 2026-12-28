@@ -1,5 +1,5 @@
-// v8.7: Engineered Guidelines, one read-only switch for observed trails,
-// pre-shot predicted paths for every ball and ball-coloured endpoint markers.
+// v8.8: Engineered Guidelines, one read-only switch for persistent pre-shot
+// paths for every ball, enlarged ball-coloured endpoints and pocket-zone rings.
 // v8.5 added the R4A read-only table analysis and R4B trajectory forecast
 // beside guarded R3 spin/English, retained v7 automatic aim and R2 power.
 // R4 lives in TableAnalysisOverlay.mm and writes no game memory or executes shots.
