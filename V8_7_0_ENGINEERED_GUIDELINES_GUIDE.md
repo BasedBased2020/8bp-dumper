@@ -7,7 +7,7 @@ This is an **unsigned source candidate**. The workspace can host-compile and rep
 - Version: `8.7.0`
 - Product: `EightBallDynamicProbe-v8.7.0-EngineeredGuidelines`
 - Event schema: `11` (new pre-shot summary fields)
-- CI, dylib and unsigned IPA: pending build and packaging; see the final section.
+- CI run [52306316303](https://github.com/BasedBased2020/8bp-dumper/actions/runs/52306316303) succeeded on source head `78a8fab50d7f02da31fec36d7786514e97de12c6`: all seven suites passed, and Xcode built the arm64 dylib. The unsigned IPA is packaged and verified below.
 
 ## One switch, four kinds of drawing
 
@@ -109,6 +109,11 @@ The panel status line reports OFF/WAITING/HOLD/READY/AIM/LIVE. `AIM` includes th
 
 Local Windows host verification with `g++ -std=c++11 -O2 -Wall -Wextra -Werror`: the new `dylib/tests/engineered_guidelines_test.cpp` passes **456 checks**. It covers launch monotonicity and clamping, marker policy for cue/solids/stripes and invalid numbers, zero-power resting paths for every observed ball, rolling stop and terminal consistency, equal-mass contact awakens an object while another ball stays resting, angle direction, exact determinism and input immutability, and rejection/clearing for every bad-input class. The existing six suites still pass on the same host: aim `102`, power `166`, spin `118`, table analysis `556`, trajectory prediction `2581`, surface `159`. Total: **4,138 checks, zero failures** in seven suites.
 
-These host tests do not compile Objective-C++ or link UIKit. The workflow runs the same seven strict host steps, then `dylib/build_macos.sh` on macOS with Xcode's iOS SDK, then uploads the dylib artifact. Results and hashes will be recorded below after that run.
+These host tests do not compile Objective-C++ or link UIKit. The workflow runs the same seven strict host steps, then `dylib/build_macos.sh` on macOS with Xcode's iOS SDK, then uploads the dylib artifact.
 
-CI and package: **pending**.
+[GitHub Actions run 52306316303](https://github.com/BasedBased2020/8bp-dumper/actions/runs/52306316303) completed `success` on `main` head `78a8fab50d7f02da31fec36d7786514e97de12c6` at `2026-12-28T13:37:20Z`. The job log records Xcode `16.4`, build `16F6`, iPhoneOS SDK `18.5`, the same strict host-test totals (`102`, `166`, `118`, `556`, `2581`, `159`, new `456`), and both output binaries as `Mach-O 64-bit dynamically linked shared library arm64`. The downloaded artifact `EightBallDynamicProbeV8_7_0_EngineeredGuidelines.zip` (artifact ID `18054233683`, 137,089 bytes, SHA-256 `4dd3fa01f6f3bfc6767f911c734330112d6beec401131d882cca4b3b6f609004`) contains:
+
+- `EightBallOffsetDump.dylib`: **414,272 bytes**, SHA-256 `3216e34168eab548ca20d96c279a57312bd43c4240841dd6034900e4c7f98816`. Its Mach-O CPU type is ARM64, and the binary contains the v8.7.0 product identity and `Engineered Guidelines` label.
+- CI-built clean `libloader`: 51,440 bytes, SHA-256 `94fe8ead493c7615df16c3c5ea7160ef9b715e434a43382414e5c6779ba38940`. As in the prior packaging policy, it is build evidence and is **not embedded** in the IPA.
+
+The unsigned IPA is `8bp_build/patched/8BallPool_56.36.1_DynamicProbeV8_7_0_EngineeredGuidelines_UNSIGNED.ipa`: **100,441,780 bytes**, SHA-256 `a0a9ff450e826e279362939500b366f7c5c66a5c5049e61b358a4a6726c9df3c`. The packer verified the base SHA-256 `4ffcb10e02da86e2be00e6c32f5971fdf1e344c2919f0f207bfbb8a3256f4d52`, rewrote only `Payload/pool.app/Frameworks/EightBallOffsetDump.dylib`, and then read every archive entry back. All **3,542 entries** pass CRC; **3,541 are byte-identical** to the base, the replacement embedded dylib is byte-identical to the CI artifact above, and the original bundled loader bytes are preserved. The packaging manifest is in ignored scratch at `8bp_build/artifact_v8_7_0_engineered_guidelines/package_manifest.json`. This establishes archive integrity and provenance only. It does not sign, install, launch, time or visually verify the overlay; that device check remains open.
