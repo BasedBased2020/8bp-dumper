@@ -137,6 +137,26 @@ inline bool GuidelinePlayerOneIsUsingCue(double gameMode,
     return localTurn && cueEnabledNow && aimEnabledNow && inputActiveNow;
 }
 
+// A potted ball is still sampled in raw state 4 while it sits outside the
+// rails in the pocket/tray animation. That is a finished table state, not a
+// live transition. Only non-stable balls not yet provably clear of the
+// playing area delay a pre-shot rollout; the broader transitionalCount stays
+// intact as an analyzer fact and for diagnostics.
+inline bool GuidelineTableIsSettledForAim(const Analysis &analysis) {
+    return analysis.snapshotValid && analysis.geometryValid &&
+        (analysis.warnings & kWarningBallOutsidePlayingArea) == 0 &&
+        analysis.movingBallCount == 0 && analysis.inPlayTransitionalCount == 0 &&
+        analysis.trackedBallCount > 0;
+}
+
+// The analyzer retains a stopped ball's final trail as diagnostic history.
+// That is useful evidence, not a line for the live overlay: only a trail whose
+// ball is rolling in the current accepted frame may be painted.
+inline bool GuidelineShouldPaintObservedTrail(const Track &track) {
+    return track.onTable && track.moving && track.trailCount >= 2 &&
+        track.trailCount <= kTrailCapacity;
+}
+
 // A sampled power of zero really is a zero-speed shot, so the physics rollout
 // keeps its exact zero-speed behaviour. The display needs a direction before
 // the player touches the release slider, though; it uses this explicitly
@@ -669,6 +689,22 @@ inline int GuidelineMarkerStyleForBall(int number) {
     if (number == 0 || (number >= 1 && number <= 8)) return kGuidelineMarkerFilled;
     if (number >= 9 && number <= 15) return kGuidelineMarkerOutline;
     return kGuidelineMarkerNone;
+}
+
+// A terminal circle means a predicted final on-table resting position. Only
+// completed stops and already-resting balls have one. A pocket candidate,
+// a bounded-horizon time limit, and an unresolved rail exit do not. The
+// returned point is the final point of the stroke, and its exact agreement
+// with end is required: never paint a circle detached from its own path.
+inline bool GuidelineTerminalRestMarker(const ForecastTrajectory &path, Vec2 *position) {
+    if (!path.hasPath || path.number < 0 || path.number >= kMaxBalls) return false;
+    if (path.outcome != kGuidelineResting && path.outcome != kForecastStop) return false;
+    if (path.pointCount < 1 || path.pointCount > kForecastMaxPathPoints) return false;
+    const Vec2 last = path.points[path.pointCount - 1];
+    if (!IsFinitePoint(last) || !IsFinitePoint(path.end)) return false;
+    if (last.x != path.end.x || last.y != path.end.y) return false;
+    if (position) *position = last;
+    return true;
 }
 
 inline const char *GuidelineMarkerStyleName(int style) {

@@ -1,4 +1,4 @@
-name: Build 8BP dynamic probe v8.8.2 Engineered Guidelines
+name: Build 8BP dynamic probe v8.8.3 Engineered Guidelines
 
 on:
   workflow_dispatch:
@@ -57,13 +57,13 @@ jobs:
             -I dylib dylib/tests/engineered_guidelines_test.cpp -o /tmp/8bp-v8-host-test/engineered_guidelines_test
           /tmp/8bp-v8-host-test/engineered_guidelines_test
 
-      - name: Compile arm64 iOS dylib (v8.8.2 full local-cue aiming lifetime with labelled zero-power preview, measured cushion spin, R4F calibrated visible-ball projection, R3 spin, R2 power, v7 aim)
+      - name: Compile arm64 iOS dylib (v8.8.3 potted-ball readiness, live-only trails, explicit frame clearing and fresh-sample watchdog, rest-only terminal markers, labelled zero-power preview, measured cushion spin, R4F projection, R3 spin, R2 power, v7 aim)
         run: bash dylib/build_macos.sh
 
       - name: Upload dylib
         uses: actions/upload-artifact@v4
         with:
-          name: EightBallDynamicProbeV8_8_2_EngineeredGuidelines
+          name: EightBallDynamicProbeV8_8_3_EngineeredGuidelines
           path: |
             dylib/EightBallOffsetDump.dylib
             dylib/libloader

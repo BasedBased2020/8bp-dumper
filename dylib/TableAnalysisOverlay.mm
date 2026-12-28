@@ -29,6 +29,11 @@ static const int kR4UiNotifyIntervalSamples = 15;
 // A forecast costs several thousand fixed steps. Refresh it at 10 Hz rather
 // than on every 60 Hz sample; every forecast still starts from the current state.
 static const int kR4ForecastRefreshSamples = 6;
+// A visible overlay is valid only for the live sample stream that produced it.
+// If sampling stops (for example while leaving a match), withdraw the retained
+// bitmap even though no further callback arrives to invalidate it.
+static const NSTimeInterval kR4FreshSampleMaxAgeSeconds = 0.5;
+static const NSTimeInterval kR4FreshnessTimerIntervalSeconds = 0.1;
 
 // Duplicated from the proven v7 geometry reader on purpose: R3's writer module
 // stays untouched, and both readers use only the 56.36.1 offsets below.
@@ -65,6 +70,7 @@ static eightball_r4::Analyzer gR4Analyzer;
 static BOOL gR4Configured = NO;
 static BOOL gR4Enabled = NO;
 static BOOL gR4PredictionEnabled = NO;
+static BOOL gR4LastSampleWasLiveMatch = NO;
 static int gR4ForecastCountdown = 0;
 static BOOL gR4ForecastWasActive = NO;
 static eightball_r4::TrajectoryForecast gR4Forecast = {};
@@ -228,6 +234,7 @@ static NSMutableDictionary *R4SummaryFields(const eightball_r4::Analysis &a,
         @"observedBallCount": @(a.observedBallCount),
         @"trackedBallCount": @(a.trackedBallCount),
         @"transitionalCount": @(a.transitionalCount),
+        @"inPlayTransitionalCount": @(a.inPlayTransitionalCount),
         @"absentCount": @(a.absentCount),
         @"movingBallCount": @(a.movingBallCount),
         @"balls": balls,
@@ -298,6 +305,7 @@ static void R4LogStatus(const eightball_r4::Analysis &a) {
         @"observedBallCount": @(a.observedBallCount),
         @"trackedBallCount": @(a.trackedBallCount),
         @"transitionalCount": @(a.transitionalCount),
+        @"inPlayTransitionalCount": @(a.inPlayTransitionalCount),
         @"movingBallCount": @(a.movingBallCount),
         @"rejectedSnapshots": @(a.rejectedSnapshots),
         @"acceptedSnapshots": @(a.acceptedSnapshots),
@@ -568,11 +576,15 @@ static BOOL R4DrawPocketZone(CGContextRef context, int pocketIndex,
     BOOL _enabled;
     BOOL _hasAnalysis;
     BOOL _forecastEnabled;
+    BOOL _sampleFresh;
+    NSTimeInterval _lastUpdateUptime;
+    NSTimer *_freshnessTimer;
 }
 - (void)updateWithAnalysis:(const eightball_r4::Analysis *)analysis
                   forecast:(const eightball_r4::TrajectoryForecast *)forecast
                 guidelines:(const eightball_r4::PreShotForecast *)guidelines
            forecastEnabled:(BOOL)forecastEnabled
+                 liveMatch:(BOOL)liveMatch
                    enabled:(BOOL)enabled;
 @end
 
@@ -592,9 +604,17 @@ static BOOL R4DrawPocketZone(CGContextRef context, int pocketIndex,
         _enabled = NO;
         _hasAnalysis = NO;
         _forecastEnabled = NO;
+        _sampleFresh = NO;
+        _lastUpdateUptime = 0.0;
         std::memset(&_analysis, 0, sizeof(_analysis));
         std::memset(&_forecast, 0, sizeof(_forecast));
         std::memset(&_guidelines, 0, sizeof(_guidelines));
+        _freshnessTimer = [NSTimer timerWithTimeInterval:kR4FreshnessTimerIntervalSeconds
+                                                  target:self
+                                                selector:@selector(freshnessTimerFired:)
+                                                userInfo:nil
+                                                 repeats:YES];
+        [[NSRunLoop mainRunLoop] addTimer:_freshnessTimer forMode:NSRunLoopCommonModes];
     }
     return self;
 }
@@ -603,31 +623,73 @@ static BOOL R4DrawPocketZone(CGContextRef context, int pocketIndex,
                   forecast:(const eightball_r4::TrajectoryForecast *)forecast
                 guidelines:(const eightball_r4::PreShotForecast *)guidelines
            forecastEnabled:(BOOL)forecastEnabled
+                 liveMatch:(BOOL)liveMatch
                    enabled:(BOOL)enabled {
+    _lastUpdateUptime = [NSProcessInfo processInfo].systemUptime;
+    if (!enabled || !liveMatch) {
+        // A retained backing store is not evidence about the current screen.
+        // Drop every copied input as well as hiding the view, so returning to
+        // the table can only paint data from a new live sample.
+        std::memset(&_analysis, 0, sizeof(_analysis));
+        std::memset(&_forecast, 0, sizeof(_forecast));
+        std::memset(&_guidelines, 0, sizeof(_guidelines));
+        _sampleFresh = NO;
+        _enabled = NO;
+        _hasAnalysis = NO;
+        _forecastEnabled = NO;
+        self.hidden = YES;
+        self.accessibilityValue = @"Off";
+        [self setNeedsDisplay];
+        return;
+    }
     std::memcpy(&_analysis, analysis, sizeof(_analysis));
     std::memcpy(&_forecast, forecast, sizeof(_forecast));
     std::memcpy(&_guidelines, guidelines, sizeof(_guidelines));
+    _sampleFresh = YES;
     _hasAnalysis = YES;
     _enabled = enabled;
     _forecastEnabled = forecastEnabled;
-    self.hidden = !enabled;
+    self.hidden = NO;
     self.accessibilityValue = EightBallR4StatusLine();
+    [self setNeedsDisplay];
+}
+
+- (void)freshnessTimerFired:(NSTimer *)timer {
+    (void)timer;
+    if (!_sampleFresh) return;
+    const NSTimeInterval age = [NSProcessInfo processInfo].systemUptime - _lastUpdateUptime;
+    if (age <= kR4FreshSampleMaxAgeSeconds) return;
+    std::memset(&_analysis, 0, sizeof(_analysis));
+    std::memset(&_forecast, 0, sizeof(_forecast));
+    std::memset(&_guidelines, 0, sizeof(_guidelines));
+    _sampleFresh = NO;
+    _enabled = NO;
+    _hasAnalysis = NO;
+    _forecastEnabled = NO;
+    self.accessibilityValue = @"Off";
+    self.hidden = YES;
     [self setNeedsDisplay];
 }
 
 - (void)drawRect:(CGRect)rect {
     (void)rect;
-    if (!_enabled || !_hasAnalysis || !gR4SurfaceProjection.valid) return;
-    const eightball_r4::Analysis &a = _analysis;
     CGContextRef context = UIGraphicsGetCurrentContext();
     if (!context) return;
+    // clearContextBeforeDrawing is a request, not a guarantee that an opaque
+    // backing bitmap from the last shot is gone. Clear explicitly on every
+    // draw, before any early return; an empty frame must paint empty.
+    CGContextClearRect(context, self.bounds);
+    if (!_sampleFresh || !_enabled || !_hasAnalysis || !gR4SurfaceProjection.valid) return;
+    const eightball_r4::Analysis &a = _analysis;
 
     if (a.snapshotValid && a.geometryValid) {
-    // Recent observed motion only. Analyzer trail segments already break at
-    // gaps and resets; a single-point trail has no line to draw.
+    // Recent observed motion only, and only while that ball is actually
+    // rolling. The analyzer keeps the last trail as history for diagnostics;
+    // history is not a current frame and must never be painted after a stop.
+    // Its segments already break at gaps and resets.
     for (int n = 0; n < eightball_r4::kMaxBalls; n++) {
         const eightball_r4::Track &t = a.tracks[n];
-        if (!t.onTable || t.trailCount < 2 || t.trailCount > eightball_r4::kTrailCapacity) continue;
+        if (!eightball_r4::GuidelineShouldPaintObservedTrail(t)) continue;
         eightball_r4::SurfaceStroke stroke;
         if (!eightball_r4::SurfaceStrokeForBall(n, &stroke)) continue;
         R4StrokeOnTablePath(context, t.trail, t.trailCount, stroke);
@@ -661,12 +723,16 @@ static BOOL R4DrawPocketZone(CGContextRef context, int pocketIndex,
             if (!eightball_r4::SurfaceStrokeForBall(p.number, &stroke)) continue;
             R4StrokeOnTablePath(context, p.points, p.pointCount, stroke);
         }
-        // One terminal circle per on-table ball, including an untouched ball
-        // whose predicted endpoint is its current resting position.
+        // Circles are rest markers only. Their position is the exact final
+        // point of the stroke, never a separately estimated endpoint. Pocket
+        // candidates use the pocket zones; bounded/unresolved paths have no
+        // known final rest and therefore no rest circle.
         for (int n = 0; n < eightball_r4::kMaxBalls; n++) {
             const eightball_r4::ForecastTrajectory &p = _guidelines.paths[n];
-            if (!p.hasPath || p.number != n) continue;
-            R4DrawEndpointMarker(context, n, p.end);
+            eightball_r4::Vec2 restPoint;
+            if (p.number != n ||
+                !eightball_r4::GuidelineTerminalRestMarker(p, &restPoint)) continue;
+            R4DrawEndpointMarker(context, n, restPoint);
         }
         for (int pocket = 0; pocket < eightball_r4::kMaxPockets; pocket++) {
             R4DrawPocketZone(context, pocket, _guidelines);
@@ -691,6 +757,7 @@ UIView *EightBallR4CreateView(void) {
 
 static void R4ResetRuntimeState(void) {
     gR4Analyzer.Reset();
+    gR4LastSampleWasLiveMatch = NO;
     std::memset(&gR4Forecast, 0, sizeof(gR4Forecast));
     std::memset(&gR4Guidelines, 0, sizeof(gR4Guidelines));
     std::memset(&gR4GuidelinesCandidate, 0, sizeof(gR4GuidelinesCandidate));
@@ -717,7 +784,8 @@ static void R4PublishViewAndPanel(BOOL notifyPanel) {
         eightball_r4::Analysis copy;
         gR4Analyzer.CopyAnalysis(&copy);
         [gR4MapView updateWithAnalysis:&copy forecast:&gR4Forecast guidelines:&gR4Guidelines
-                     forecastEnabled:(gR4Enabled && gR4PredictionEnabled) enabled:gR4Enabled];
+                     forecastEnabled:(gR4Enabled && gR4PredictionEnabled)
+                            liveMatch:gR4LastSampleWasLiveMatch enabled:gR4Enabled];
     }
     if (notifyPanel && gR4ChangeHandler) gR4ChangeHandler();
 }
@@ -991,7 +1059,8 @@ void EightBallR4Configure(NSString *directory, NSString *stamp, uint64_t session
     if (gR4MapView) {
         eightball_r4::Analysis copy;
         gR4Analyzer.CopyAnalysis(&copy);
-        [gR4MapView updateWithAnalysis:&copy forecast:&gR4Forecast guidelines:&gR4Guidelines forecastEnabled:NO enabled:NO];
+        [gR4MapView updateWithAnalysis:&copy forecast:&gR4Forecast guidelines:&gR4Guidelines
+                       forecastEnabled:NO liveMatch:NO enabled:NO];
     }
     R4Emit(@"r4_session_configured", @{
         @"feature": @"EngineeredGuidelines",
@@ -1024,8 +1093,8 @@ void EightBallR4Configure(NSString *directory, NSString *stamp, uint64_t session
         @"positionRateFactor": @(eightball_r4::kPositionRateFactor),
         @"identityPolicy": @"sampled ball number only: 0 cue, 1-7 solid, 8 eight, 9-15 stripe",
         @"ownershipLabels": @NO,
-        @"statePolicy": @"raw state 1 tracked; other states transitional or absent and never forecast bodies or obstacles; potted count not used",
-        @"motionPolicy": @"hysteresis on sampled velocity magnitude; trail is recent observed movement",
+        @"statePolicy": @"raw state 1 tracked; other states transitional or absent and never forecast bodies or obstacles; transitionalCount retains every non-stable sample, including potted state-4 balls sampled outside the rails; only inPlayTransitionalCount, the subset not provably fully outside the playing rectangle, holds the aim gate; potted count not used",
+        @"motionPolicy": @"hysteresis on sampled velocity magnitude; trail is recent observed movement retained as history; only a currently moving on-table ball has a paintable trail",
         @"prediction": @YES,
         @"predictionMode": @"pre_shot_deterministic_rollout_from_current_aim_power_and_settled_ball_state_then_live_observed_motion_forecast",
         @"predictionExecutesShots": @NO,
@@ -1073,17 +1142,17 @@ void EightBallR4Configure(NSString *directory, NSString *stamp, uint64_t session
         },
         @"guidelinesRefreshEveryEnabledSamples": @(kR4ForecastRefreshSamples),
         @"guidelinesRefreshOnInputChange": @YES,
-        @"guidelinesInputPolicy": @"local Player One turn in accepted mode 5 or 7 with cue enabled, aim enabled and input active; settled on-table tracks, valid geometry and projection, no outside-area warnings or transitions; neither powerMode nor the slider touch is an eligibility condition; current sampled guide angle and cue power; zero game writes; every aim or power change triggers a new rollout immediately",
+        @"guidelinesInputPolicy": @"local Player One turn in accepted mode 5 or 7 with cue enabled, aim enabled and input active; settled on-table tracks, valid geometry and projection, no outside-area warnings and no in-play transitions; a non-stable ball wholly outside the playing rectangle (including a potted ball sampled in raw state 4) does not block readiness; neither powerMode nor the slider touch is an eligibility condition; current sampled guide angle and cue power; zero game writes; every aim or power change triggers a new rollout immediately",
         @"guidelineOutcomes": @[@"resting", @"stop", @"pocket_candidate", @"time_limit", @"rail_unresolved"],
         @"guidelineMarkerPolicy": @{
             @"cue0": @"filled", @"solids1to8": @"filled", @"stripes9to15": @"outline_only",
-            @"palette": @"same ball identity colour as path", @"occupancy": @"all on-table balls including resting endpoints",
+            @"palette": @"same ball identity colour as path", @"occupancy": @"predicted final on-table rest only: completed stop or already resting; pocket candidates, bounded time limits and unresolved exits get no rest marker", @"position": @"exact final point of the same path stroke, required to equal end exactly",
             @"filledRadiusPoints": @(eightball_r4::kGuidelineEndpointFilledRadiusPoints),
             @"outlineRadiusPoints": @(eightball_r4::kGuidelineEndpointOutlineRadiusPoints),
             @"outlineStrokePoints": @(eightball_r4::kGuidelineEndpointOutlineStrokePoints),
             @"identityOwnershipIndependent": @YES,
         },
-        @"guidelinesPersistencePolicy": @"current-aim only: visible from the start of the local player's live cue through ordinary aiming and slider pulls until launch; no retention across power or aim changes, release, observed motion, analyzer hold, opponent ownership, turn end, switch off or reset; rejected candidate clears the display; while settled and aiming, unchanged inputs refresh periodically",
+        @"guidelinesPersistencePolicy": @"current-aim only: visible from the start of the local player's live cue through ordinary aiming and slider pulls until launch; no retention across power or aim changes, release, observed motion, analyzer hold, opponent ownership, turn end, switch off or reset; rejected candidate clears the display; while settled and aiming, unchanged inputs refresh periodically; the renderer also requires an accepted live-match sample no older than 0.5 seconds and withdraws the bitmap when sampling stops",
         @"guidelinePocketZonePolicy": @{
             @"green": @"predicted legal object-ball pocket candidate",
             @"red": @"predicted illegal ball or cue-ball scratch pocket candidate",
@@ -1099,8 +1168,8 @@ void EightBallR4Configure(NSString *directory, NSString *stamp, uint64_t session
             @"scope": @"sampled six-pocket capture candidates from the current approximate rollout, not a probability or guarantee; eight legality uses table state at rollout start",
         },
         @"renderPolicy": @"full_screen_transparent_overlay_on_the_game_table; sampled_physics_projected_through_current_ball_visual_layout_then_CCNode_parent_to_surface_bounds_then_UIKit_view_coordinate_conversion; no_floating_self_scaled_map",
-        @"renderObserved": @"recent observed trail points only; segments broken by the existing analyzer on gaps and resets",
-        @"renderForecast": @"single-switch output: current pre-shot all-ball paths, enlarged ball-coloured endpoint markers and legal/illegal predicted pocket rings for the whole local Player One cue-control interval at rest, including ordinary aiming before the release slider is touched and throughout power pulls; at sampled power zero the paths are an explicitly labelled fixed-effort aim preview; released/motion/hold/opponent states show only observed trails and the separate live motion forecast; nothing from an ended aim is retained; no probability labels",
+        @"renderObserved": @"only currently moving on-table balls' recent observed trail points; retained stopped-ball history is never painted; segments broken by the existing analyzer on gaps and resets",
+        @"renderForecast": @"single-switch output: current pre-shot all-ball paths, enlarged ball-coloured predicted-rest markers and legal/illegal predicted pocket rings for the whole local Player One cue-control interval at rest, including ordinary aiming before the release slider is touched and throughout power pulls; at sampled power zero the paths are an explicitly labelled fixed-effort aim preview; released/motion/hold/opponent states show only current observed trails and the separate live motion forecast; nothing from an ended aim is retained; no probability labels",
         @"renderMeasuredTrailsAndForecastsControlledBy": @"Engineered Guidelines",
         @"renderLineStyles": @{@"cue0": @"solid", @"solids1to7": @"solid", @"eight8": @"solid", @"stripes9to15": @"dashed"},
         @"renderPalette": @{@"cue0": @"0xf4f4ec", @"solidsAndStripes": @[@"0xf2c94c", @"0x3478e5", @"0xe5484d", @"0x9652d1", @"0xf08b32", @"0x2fa35b", @"0x9a3344"], @"eight8": @"0x121820"},
@@ -1108,7 +1177,7 @@ void EightBallR4Configure(NSString *directory, NSString *stamp, uint64_t session
         @"renderProjectionRefresh": @"every enabled sample; invalid or degenerate conversion suppresses drawing; no pre-shot forecast survives to reappear when the projection returns",
         @"onInvalidSnapshot": @"clear live trails, live forecast and pre-shot forecast including endpoints and pocket zones; never reuse stale tracks or earlier aiming geometry",
         @"onInvalidGeometry": @"clear live trails, live forecast and pre-shot forecast; accept no new rollout until geometry is valid again",
-        @"forecastFreshness": @"a valid pre-shot rollout is recomputed immediately on every sampled aim or power change and periodically while those inputs are unchanged, including ordinary powerMode-zero local aiming; launch, opponent ownership, motion, hold, turn end, invalid input, switch off or reset clears paths, endpoints and pocket zones; no stale frame is displayed",
+        @"forecastFreshness": @"a valid pre-shot rollout is recomputed immediately on every sampled aim or power change and periodically while those inputs are unchanged, including ordinary powerMode-zero local aiming; launch, opponent ownership, motion, hold, turn end, invalid input, switch off or reset clears paths, endpoints and pocket zones; exiting live modes 5/7 clears every copied frame, every draw begins with an explicit CGContextClearRect even when ineligible, and a main-run-loop watchdog withdraws the bitmap after 0.5 seconds without an accepted live sample; no stale frame is displayed",
     });
 }
 
@@ -1190,8 +1259,8 @@ NSString *EightBallR4StatusLine(void) {
     }
     NSMutableArray<NSString *> *parts = [NSMutableArray array];
     [parts addObject:[NSString stringWithFormat:@"%d on table", a.trackedBallCount]];
-    if (a.transitionalCount > 0) {
-        [parts addObject:[NSString stringWithFormat:@"%d in transition", a.transitionalCount]];
+    if (a.inPlayTransitionalCount > 0) {
+        [parts addObject:[NSString stringWithFormat:@"%d in transition", a.inPlayTransitionalCount]];
     }
     [parts addObject:[NSString stringWithFormat:@"%d rolling", a.movingBallCount]];
     NSString *body = [parts componentsJoinedByString:@", "];
@@ -1227,6 +1296,8 @@ NSString *EightBallR4StatusLine(void) {
 
 void EightBallR4ProcessRecord(const ProbeRecord &rec) {
     if (!gR4Enabled) return;
+    gR4LastSampleWasLiveMatch = std::isfinite(rec.game.gameMode) &&
+        (rec.game.gameMode == 5.0 || rec.game.gameMode == 7.0);
 
     if (gR4GeometryCountdown <= 0) {
         R4RefreshGeometry(rec.tableAddress, rec.sampleNo);
@@ -1304,8 +1375,8 @@ void EightBallR4ProcessRecord(const ProbeRecord &rec) {
             eightball_r4::GuidelinePlayerOneIsUsingCue(
                 rec.game.gameMode, rec.game.hasEnteredPlayerTurn,
                 rec.cue.enabled, rec.cue.aimEnabled, rec.cue.inputActive);
-        const BOOL settled = inputReady && a.movingBallCount == 0 &&
-            a.transitionalCount == 0 && a.trackedBallCount > 0;
+        const BOOL settled = inputReady &&
+            eightball_r4::GuidelineTableIsSettledForAim(a);
         if (!aiming || !settled) {
             eightball_r4::CommitValidGuidelineForecast(&gR4Guidelines, NULL);
             std::memset(&gR4GuidelinesCandidate, 0, sizeof(gR4GuidelinesCandidate));

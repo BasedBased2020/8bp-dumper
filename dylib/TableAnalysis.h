@@ -159,6 +159,16 @@ inline bool IsValidTableGeometry(const TableGeometry &geometry) {
     return true;
 }
 
+// The whole ball is beyond the rails. A non-stable sample in this region is a
+// pocket/tray animation or otherwise off the playing surface, never a ball
+// whose arrival on the table a rollout still has to wait for.
+inline bool IsFullyOutsidePlayingArea(Vec2 position, double radius,
+                                      const TableGeometry &geometry) {
+    if (!geometry.valid || !IsFinitePoint(position) || !IsFinite(radius)) return false;
+    return position.x + radius < geometry.minX || position.x - radius > geometry.maxX ||
+           position.y + radius < geometry.minY || position.y - radius > geometry.maxY;
+}
+
 struct Track {
     int number;
     Identity identity;
@@ -184,6 +194,11 @@ struct Track {
     uint64_t lastStableSampleNo;
     uint64_t lastStableMonoNs;
     uint64_t teleportResets;
+    // Raw position/radius of a sampled non-stable ball, retained only so a
+    // geometry refresh can reclassify whether it is clear of the playing area.
+    Vec2 nonStablePosition;
+    double nonStableRadius;
+    bool nonStableOutsidePlayingArea;
 };
 
 struct Analysis {
@@ -203,6 +218,10 @@ struct Analysis {
     int observedBallCount;   // Numbers present in the accepted snapshot.
     int trackedBallCount;    // Raw state 1.
     int transitionalCount;
+    // Non-stable balls that are not yet provably clear of the playing area.
+    // Permanently pocketed balls remain sampled in state 4 outside the rails;
+    // they must not hold a live table hostage after the shot has finished.
+    int inPlayTransitionalCount;
     int absentCount;
     int movingBallCount;
     Track tracks[kMaxBalls];
@@ -241,6 +260,16 @@ public:
             std::memset(&mAnalysis.geometry, 0, sizeof(mAnalysis.geometry));
         }
         for (int i = 0; i < kMaxBalls; i++) UpdateOutside(mAnalysis.tracks[i]);
+        int inPlayTransitional = 0;
+        for (int i = 0; i < kMaxBalls; i++) {
+            Track &track = mAnalysis.tracks[i];
+            if (track.presence != kTransitional) continue;
+            track.nonStableOutsidePlayingArea = !valid ? false :
+                IsFullyOutsidePlayingArea(track.nonStablePosition,
+                                          track.nonStableRadius, mAnalysis.geometry);
+            if (!track.nonStableOutsidePlayingArea) inPlayTransitional++;
+        }
+        mAnalysis.inPlayTransitionalCount = inPlayTransitional;
         RecomputeWarnings();
     }
 
@@ -263,6 +292,7 @@ public:
             mAnalysis.observedBallCount = 0;
             mAnalysis.trackedBallCount = 0;
             mAnalysis.transitionalCount = 0;
+            mAnalysis.inPlayTransitionalCount = 0;
             mAnalysis.absentCount = 0;
             mAnalysis.movingBallCount = 0;
             for (int i = 0; i < kMaxBalls; i++) {
@@ -272,6 +302,7 @@ public:
                 track.onTable = false;
                 track.moving = false;
                 track.outsideBounds = false;
+                track.nonStableOutsidePlayingArea = false;
                 track.speed = 0.0;
                 track.surfaceVelocity.x = 0.0;
                 track.surfaceVelocity.y = 0.0;
@@ -314,6 +345,7 @@ public:
             track.onTable = false;
             track.moving = false;
             track.outsideBounds = false;
+            track.nonStableOutsidePlayingArea = false;
             track.speed = 0.0;
             track.surfaceVelocity.x = 0.0;
             track.surfaceVelocity.y = 0.0;
@@ -325,6 +357,7 @@ public:
         int observed = 0;
         int stable = 0;
         int transitional = 0;
+        int inPlayTransitional = 0;
         int moving = 0;
         for (int i = 0; i < snapshot.sampledCount; i++) {
             const BallSample &ball = snapshot.balls[i];
@@ -336,6 +369,7 @@ public:
                 track.onTable = false;
                 track.moving = false;
                 track.outsideBounds = false;
+                track.nonStableOutsidePlayingArea = false;
                 track.speed = 0.0;
                 track.vx = 0.0;
                 track.vy = 0.0;
@@ -352,6 +386,11 @@ public:
                     // State zero is sampled before the table is live.
                 } else {
                     transitional++;
+                    track.nonStablePosition = ball.position;
+                    track.nonStableRadius = ball.radius;
+                    track.nonStableOutsidePlayingArea = mAnalysis.geometryValid &&
+                        IsFullyOutsidePlayingArea(ball.position, ball.radius, mAnalysis.geometry);
+                    if (!track.nonStableOutsidePlayingArea) inPlayTransitional++;
                 }
                 continue;
             }
@@ -424,6 +463,7 @@ public:
         mAnalysis.observedBallCount = observed;
         mAnalysis.trackedBallCount = stable;
         mAnalysis.transitionalCount = transitional;
+        mAnalysis.inPlayTransitionalCount = inPlayTransitional;
         mAnalysis.movingBallCount = moving;
         mAnalysis.absentCount = kMaxBalls - stable - transitional;
         mHasAccepted = true;

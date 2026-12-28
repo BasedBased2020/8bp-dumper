@@ -2,8 +2,8 @@
 #ifndef EIGHTBALL_PROBE_IDENTITY_H
 #define EIGHTBALL_PROBE_IDENTITY_H
 
-#define EIGHTBALL_PROBE_VERSION "8.8.2"
-#define EIGHTBALL_PROBE_PRODUCT "EightBallDynamicProbe-v8.8.2-EngineeredGuidelines"
-#define EIGHTBALL_EVENT_SCHEMA 13
+#define EIGHTBALL_PROBE_VERSION "8.8.3"
+#define EIGHTBALL_PROBE_PRODUCT "EightBallDynamicProbe-v8.8.3-EngineeredGuidelines"
+#define EIGHTBALL_EVENT_SCHEMA 14
 
 #endif

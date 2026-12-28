@@ -831,6 +831,142 @@ static void TestRealPocketCandidateGetsWarningThroughAnnotation() {
     CHECK(annotated.pocketZoneMask[1] == kGuidelinePocketZoneIllegal);
 }
 
+static void TestPocketedBallsDoNotHoldTheAimHostage() {
+    Snapshot potted = Empty();
+    AddBall(potted, 0, -60.0, 0.0);
+    AddBall(potted, 1, 60.0, 20.0);
+    AddBall(potted, 2, -20.0, 30.0);
+    BallSample &gone = AddBall(potted, 3, 154.95, -64.7602);
+    gone.state = 4;
+    gone.velocity.y = -35.0;
+    const Analysis a = Analyze(potted);
+    CHECK(a.observedBallCount == 4 && a.trackedBallCount == 3);
+    CHECK(a.transitionalCount == 1 && a.inPlayTransitionalCount == 0);
+    CHECK(GuidelineTableIsSettledForAim(a));
+    CHECK(!a.tracks[3].onTable && a.tracks[3].nonStableOutsidePlayingArea);
+    const PreShotForecast f = Predict(a, 0.0, 0.20);
+    CHECK(f.valid && f.completedPathCount == f.pathCount);
+    CHECK(f.pathCount == 3 && f.onTableCount == 3 && !f.paths[3].hasPath);
+    CHECK(f.paths[0].hasPath && f.paths[1].hasPath && f.paths[2].hasPath);
+
+    // A transition on the playing surface is live and must still hold.
+    Snapshot inside = potted;
+    inside.balls[3].position.x = -20.0;
+    inside.balls[3].position.y = 30.0;
+    inside.balls[3].state = 2;
+    inside.balls[3].velocity.y = 0.0;
+    Analysis b = Analyze(inside);
+    CHECK(b.transitionalCount == 1 && b.inPlayTransitionalCount == 1);
+    CHECK(!GuidelineTableIsSettledForAim(b));
+
+    // Merely crossing the rail line is not enough: a ball still overlapping
+    // the playing rectangle remains a live transition.
+    Snapshot straddling = potted;
+    straddling.balls[3].position.x = 129.0;
+    straddling.balls[3].position.y = 0.0;
+    Analysis c = Analyze(straddling);
+    CHECK(c.transitionalCount == 1 && c.inPlayTransitionalCount == 1);
+    CHECK(!c.tracks[3].nonStableOutsidePlayingArea);
+    CHECK(!GuidelineTableIsSettledForAim(c));
+
+    // One potted ball does not mask a second ball genuinely transitioning.
+    Snapshot mixed = inside;
+    mixed.sampledCount++;
+    BallSample &alsoGone = mixed.balls[4];
+    alsoGone = gone;
+    alsoGone.number = 4;
+    Analysis d = Analyze(mixed);
+    CHECK(d.observedBallCount == 5 && d.trackedBallCount == 3);
+    CHECK(d.transitionalCount == 2 && d.inPlayTransitionalCount == 1);
+    CHECK(!GuidelineTableIsSettledForAim(d));
+
+    // Geometry refresh reclassifies retained samples without requiring luck
+    // with the 30-sample refresh cadence. Unknown geometry is conservative.
+    Analyzer analyzer;
+    TableGeometry unavailable = {};
+    analyzer.SetGeometry(unavailable);
+    CHECK(analyzer.Ingest(potted));
+    Analysis e;
+    analyzer.CopyAnalysis(&e);
+    CHECK(e.transitionalCount == 1 && e.inPlayTransitionalCount == 1);
+    CHECK(!GuidelineTableIsSettledForAim(e));
+    analyzer.SetGeometry(DeviceGeometry());
+    analyzer.CopyAnalysis(&e);
+    CHECK(e.transitionalCount == 1 && e.inPlayTransitionalCount == 0);
+    CHECK(GuidelineTableIsSettledForAim(e));
+    analyzer.SetGeometry(unavailable);
+    analyzer.CopyAnalysis(&e);
+    CHECK(e.inPlayTransitionalCount == 1);
+    CHECK(!GuidelineTableIsSettledForAim(e));
+}
+
+static void TestOnlyLiveMotionHasPaintableTrails() {
+    Snapshot s = Empty();
+    AddBall(s, 0, -60.0, 0.0);
+    AddBall(s, 1, 20.0, 0.0);
+    Analysis a = Analyze(s);
+    Track &t = a.tracks[1];
+    t.trailCount = 5;
+    t.moving = false;
+    CHECK(!GuidelineShouldPaintObservedTrail(t));
+    t.moving = true;
+    CHECK(GuidelineShouldPaintObservedTrail(t));
+    t.trailCount = 1;
+    CHECK(!GuidelineShouldPaintObservedTrail(t));
+    t.trailCount = kTrailCapacity + 1;
+    CHECK(!GuidelineShouldPaintObservedTrail(t));
+    t.trailCount = kTrailCapacity;
+    t.onTable = false;
+    CHECK(!GuidelineShouldPaintObservedTrail(t));
+    t.onTable = true;
+    CHECK(GuidelineShouldPaintObservedTrail(t));
+}
+
+static void TestRestMarkersEqualTheirDrawnPathEndpoint() {
+    Snapshot s = Empty();
+    AddBall(s, 0, -60.0, 0.0);
+    AddBall(s, 1, 80.0, 0.0);
+    AddBall(s, 9, 20.0, 30.0);
+    const Analysis a = Analyze(s);
+    for (int k = 0; k < 20; k++) {
+        const double aim = 0.05 + 0.08 * k;
+        for (int j = 0; j < 4; j++) {
+            const double power = j == 0 ? 0.0 : (j == 1 ? 0.02 : (j == 2 ? 0.20 : 1.0));
+            const PreShotForecast f = Predict(a, aim, power);
+            CHECK(f.valid);
+            for (int n = 0; n < kMaxBalls; n++) {
+                const ForecastTrajectory &p = f.paths[n];
+                if (!p.hasPath) continue;
+                Vec2 marker;
+                const bool hasRest = GuidelineTerminalRestMarker(p, &marker);
+                const bool restOutcome = p.outcome == kGuidelineResting || p.outcome == kForecastStop;
+                CHECK(hasRest == restOutcome);
+                if (hasRest) {
+                    CHECK(marker.x == p.end.x && marker.y == p.end.y);
+                    CHECK(marker.x == p.points[p.pointCount - 1].x &&
+                          marker.y == p.points[p.pointCount - 1].y);
+                }
+            }
+        }
+    }
+    // Non-rest outcomes never acquire a resting marker, even when they have
+    // a perfectly finite endpoint and a drawable stroke.
+    ForecastTrajectory pocket = Predict(a, std::atan2(-72.0 + 0.0, 60.0) + 2.0 * kPi, 0.20).paths[0];
+    CHECK(pocket.outcome == kForecastPocketCandidate && pocket.pointCount >= 2);
+    Vec2 marker;
+    CHECK(!GuidelineTerminalRestMarker(pocket, &marker));
+    ForecastTrajectory moved = pocket;
+    moved.outcome = kForecastStop;
+    CHECK(GuidelineTerminalRestMarker(moved, &marker));
+    moved.points[moved.pointCount - 1].x += 1.0e-9;
+    CHECK(!GuidelineTerminalRestMarker(moved, &marker));
+    moved = pocket;
+    moved.outcome = kForecastTimeLimit;
+    CHECK(!GuidelineTerminalRestMarker(moved, &marker));
+    moved.outcome = kForecastRailUnresolved;
+    CHECK(!GuidelineTerminalRestMarker(moved, &marker));
+}
+
 int main() {
     TestLaunchRelationAndConstants();
     TestEndpointMarkerPolicy();
@@ -847,6 +983,9 @@ int main() {
     TestForecastRepresentsOnlyCurrentAim();
     TestMeasuredBankSpinCorridor();
     TestRealPocketCandidateGetsWarningThroughAnnotation();
+    TestPocketedBallsDoNotHoldTheAimHostage();
+    TestOnlyLiveMotionHasPaintableTrails();
+    TestRestMarkersEqualTheirDrawnPathEndpoint();
     if (gFailures != 0) {
         std::printf("engineered_guidelines_test: %d checks, %d failures\n", gChecks, gFailures);
         return 1;
