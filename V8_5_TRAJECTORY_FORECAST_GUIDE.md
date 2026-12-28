@@ -1,6 +1,6 @@
 # v8.5.0 — R4B experimental trajectory forecast
 
-**Status: pure C++11 forecast source, strict host tests and offline replay evidence are present. The v8.5.0 identity, Objective-C++ integration, CI workflow and documentation have been edited, but no v8.5 arm64 dylib has been compiled, no v8.5 IPA exists, and no v8.5 build has run on a device.** The separately recorded v8.4.0 R4A live-map smoke remains the latest device evidence; see the [v8.4 R4 guide](V8_4_TABLE_ANALYSIS_GUIDE.md). R4B does not inherit that smoke result.
+**Status: the v8.5.0 forecast passed strict host tests, compiled and linked for arm64 iOS in GitHub Actions run [52281332919](https://github.com/BasedBased2020/8bp-dumper/actions/runs/52281332919), and was packaged into a verified unsigned IPA. It has not been signed for a device, installed or run on a device.** The separately recorded v8.4.0 R4A live-map smoke remains the latest device evidence; see the [v8.4 R4 guide](V8_4_TABLE_ANALYSIS_GUIDE.md). R4B does not inherit that smoke result.
 
 This release keeps the guarded v7 aim, R2 power, R3 spin/English and R4A observed map. It adds a default-off, read-only forecast beside the map. The forecast is a deterministic simplified physics preview, not a calibrated probability, an ownership/turn calculation or a shot executor.
 
@@ -28,7 +28,7 @@ The existing panel title remains `8BP AIM/POWER/SPIN`. Its R4 section is now `R4
 - **Cadence:** the map still follows enabled samples. A forecast is computed on the first moving sample after an idle/cleared interval and then every six enabled samples (normally 10 Hz at the 60 Hz sampling cadence), from that sample's analysis. Between refreshes the map can be newer than the displayed forecast; `forecastSampleNo` identifies its source. Turning the forecast or map off clears it rather than showing a stale path.
 - **Display:** only valid forecasts with paths are drawn, as dashed bright identity-coloured curves in the same top-down physics coordinates as the observed map, with a terminal marker/capture halo. They are not projected onto the game view and no trajectory point is written to game memory.
 
-The Objective-C++ work is source-only here. The new switch row, handlers, rendering, layout and main-thread cost of a refresh have not been compiled or measured on the target.
+The Objective-C++ work now compiles and links in the actual arm64 iOS build recorded below. That checks syntax, Objective-C++ types and linkage; the new switch row, handlers, rendering, layout, lifecycle and main-thread cost of a refresh have not been exercised or measured on a device.
 
 ## Pure model
 
@@ -122,7 +122,7 @@ Each `forecastPaths` entry is emitted only for `hasPath` and contains:
 
 Per-vertex forecast arrays and timestamps are held in fixed memory for drawing. They are not logged. Analytic arrays contain counts/status/endpoints, not new room geometry or inferred ownership. A cleared forecast reports zero/`false` values; a final disabled summary can preserve the last forecast as historical data identified by `forecastSampleNo`, not as live output.
 
-## Verified host tests
+## Verified host tests and arm64 build
 
 Executed locally on Windows with `g++ -std=c++11 -O2 -Wall -Wextra -Werror -I dylib`; output binaries were kept outside the repository in the ignored research folder. These are host compiler results, not Xcode/iOS results.
 
@@ -136,7 +136,22 @@ Executed locally on Windows with `g++ -std=c++11 -O2 -Wall -Wextra -Werror -I dy
 
 The new suite covers model constants/names/null output, deterministic stationary forecasts, invalid snapshot/geometry/warnings/non-finite inputs and stale-output clearing, state-2/4 exclusion, analytic rolling stop, sliding/spin-up, backspin reversal, cushion rebound, pocket candidate/miss classification, equal-mass head-on transfer, awakened targets, a three-ball cascade, and horizon/vertex-budget handling. The three-ball near-touching synthetic cascade also exposes repeated impulse chatter noted above; its final positions remain separated and the deterministic regression passes.
 
-`.github/workflows/build-dylib.yml` now names v8.5/R4B, adds the trajectory suite with the strict flags, and labels the iOS build/upload steps for v8.5. **That workflow has not been run for this change.** No `clang++` Objective-C++ compilation, arm64 `ios` compilation, ad-hoc signing, CI artifact or upload is claimed. The local environment has no arm64 iOS toolchain or Xcode.
+GitHub Actions reran all five suites on macOS with `xcrun --sdk macosx clang++ -std=c++11 -Wall -Wextra -Werror` (the new trajectory suite also uses `-O2`). The observed outputs were 102, 166, 118, 556 and 2,581 passed checks respectively. The downloaded CI job logs are retained under the ignored `8bp_build/artifact_v8_5_0_r4b/logs/build/` evidence folder.
+
+## Actual arm64 CI build and unsigned IPA
+
+The v8.5 workflow was dispatched on `main` at head `a7bbe76d482b36be53f38783c49f3048e85d045e`, run ID `52281332919`, attempt 1. It completed with conclusion `success` on 2026-12-28 at 11:03:52 UTC. All steps passed: checkout, toolchain report, all five host suites, arm64 compile, artifact upload and job completion.
+
+- The runner reported Xcode `16.4` build `16F6` and iPhoneOS SDK `18.5`.
+- The compile step's log reports both outputs as `Mach-O 64-bit dynamically linked shared library arm64`. The build script compiled the Objective-C++ overlay sources with `-arch arm64 -miphoneos-version-min=15.0 -fobjc-arc -O2`, linked Foundation, UIKit and CoreGraphics, then applied ad-hoc signatures with `codesign --sign -`. Ad-hoc signing is a build step, not signing with an Apple developer identity for installation.
+- Artifact `EightBallDynamicProbeV8_5_R4B`, artifact ID `18043407627`, was uploaded successfully and downloaded with authentication. The downloaded ZIP is 127,753 bytes; its SHA-256 `927863d1f67616855c950b9995d9f766ea8f295fe632565111e8df00363e1874` matches both GitHub's artifact digest and the CI upload log. The archive CRC test passed and it contains exactly `EightBallOffsetDump.dylib` and `libloader`.
+- The extracted `EightBallOffsetDump.dylib` is 397,424 bytes, SHA-256 `ac6aa8f6d8a47a09cfaeda0e7dc73f13d113cc37cfa2aad29a0ede853759f5e2`. Independent Mach-O parsing confirms little-endian 64-bit `CPU_TYPE_ARM64`, subtype 0, file type `MH_DYLIB`, minimum iOS 15.0, install name `@executable_path/Frameworks/EightBallOffsetDump.dylib`, a code-signature load command and the same seven system dependencies as the v8.4 dylib.
+- Static symbol and string inspection of that dylib finds the new `EightBallR4IsPredictionEnabled` / `EightBallR4SetPredictionEnabled` exports, the `_forecast` and `_forecastEnabled` map-view properties, product identity `EightBallDynamicProbe-v8.5.0-R4BTrajectoryForecast`, `r4.forecast.toggle`, `r4_forecast_summary`, the experimental switch label and `rail_unresolved`. This shows the R4B integration was linked into the artifact; it does not show that any drawing or handler works at runtime.
+- The CI-built `libloader` is 51,440 bytes, SHA-256 `94fe8ead493c7615df16c3c5ea7160ef9b715e434a43382414e5c6779ba38940`, byte-identical to the clean shim in the v8.4 CI artifact. It was inspected, but **not embedded** in this IPA.
+
+The unsigned IPA is `8bp_build/patched/8BallPool_56.36.1_DynamicProbeV8_5_0_R4BTrajectoryForecast_UNSIGNED.ipa`: **100,433,273 bytes**, SHA-256 `4ffcb10e02da86e2be00e6c32f5971fdf1e344c2919f0f207bfbb8a3256f4d52`. It was built from the pinned v8.4 unsigned IPA (`4644dbc34a4af96d101e1bc2125a8fedb0281037140956d34faa60debc626495`) by replacing only `Payload/pool.app/Frameworks/EightBallOffsetDump.dylib` with the exact downloaded CI dylib. The script re-read all 3,542 entries, verified their bytes against the source except for the replacement, passed the archive CRC test, and confirmed that only the target's archive metadata changed. The other 3,541 entries and their packaging metadata are preserved.
+
+This follows the v8.4 packaging policy: the base archive's existing 7,206,800-byte `libloader.framework/libloader` (SHA-256 `6ae6fd2077143790bfcceacf4d6245964f48fc75607520302af753a5f1246365`) remains embedded and unchanged. The CI-built 51,440-byte clean replacement is not in the unsigned IPA. The packaging manifest is retained at `8bp_build/artifact_v8_5_0_r4b/package_manifest.json`. **The IPA is unsigned for installation; no signing, install, launch or v8.5 device observation has been performed.**
 
 ## Offline replay against the saved device trace
 
@@ -227,9 +242,9 @@ The observed raw transition from state 1 to state 2 occurred at +1.082754 s for 
 
 ## Limits and remaining gates
 
-1. **Not compiled for iOS and not device-tested.** Objective-C++ edits, UIKit rendering, panel layout, lifecycle, logging strings and actual main-thread cost of 15 s/36,000-step forecasting at 10 Hz remain unverified until the CI/host macOS build and device smoke run. No evidence here proves runtime latency, memory safety under UIKit or render correctness.
+1. **Compiled and linked for arm64, but not device-tested.** The CI build verifies Objective-C++ syntax, types, linking and arm64 code generation. UIKit rendering, panel layout, lifecycle, logging strings and actual main-thread cost of 15 s/36,000-step forecasting at 10 Hz remain unverified until the signed build is exercised on a device. No evidence here proves runtime latency, memory safety under UIKit or render correctness.
 2. **Model accuracy is insufficient for shot control.** Pre-impact rack propagation and post-contact third-interval tracking drift by many units; early second-interval starts miss an activation; contact chatter can overcount impulses. Do not feed the preview into R1–R3 aim/power/spin, auto-play, ownership or pot probability. R6 auto-play was not started or changed.
 3. **Calibration is one trace.** Coefficients came from one 56.36.1 practice session with a limited set of shots. Ball restitution/cushion coefficients are initial estimates. Separate held-out traces spanning spins, speeds, cushions, pockets, re-racks and multi-ball clusters are needed before any quantitative accuracy or probability claim.
-4. **Identity and packaging are bumped, not released.** No v8.5 arm64 dylib, signed/unsigned v8.5 IPA, archive hash or GitHub run ID exists. The old unsigned v8.4 IPA and hashes in the R4 guide remain v8.4 artifacts and must not be relabelled. Packaging, signing/install and device checks remain operator/CI work after the source is built.
+4. **Unsigned packaged candidate, not a signed release.** The arm64 CI dylib and unsigned v8.5 IPA exist and are identified by the hashes above. No developer-signed v8.5 IPA, installed-build identity or device result exists. The old unsigned v8.4 IPA and hashes in the R4 guide remain v8.4 artifacts and must not be relabelled. Device signing/install and runtime checks remain outside the build and packaging steps completed here.
 
-Required next verification: dispatch the updated workflow (or run the same macOS xcrun commands), inspect compile/test results, package only the resulting v8.5 artifact if requested, then on device check default-off switches, map-only and forecast-on read-only modes, Master-independent behavior, toggle/re-enable/disable clearing, status/panel layout, schema-9 events and fields, invalid/no-moving clearing, draw correctness and frame-time impact, with all R1–R3 arms still off. Those checks have not been performed here.
+Remaining verification requires an external signing identity and a device: sign and install the unsigned v8.5 IPA with the usual tooling, then check default-off switches, map-only and forecast-on read-only modes, Master-independent behavior, toggle/re-enable/disable clearing, status/panel layout, schema-9 events and fields, invalid/no-moving clearing, draw correctness and frame-time impact, with all R1–R3 arms still off. Also record the installed build identity/hash, device/iOS and observed load/latency. Those checks have not been performed here.
