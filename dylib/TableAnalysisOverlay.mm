@@ -578,19 +578,19 @@ static void R4CollectSurfaceCandidates(UIView *view,
 // The render surface can sit inside a game container/scene window. Choose the
 // largest visible platform view; the probe's own overlay window contains
 // EightBallR4MapView, never a game render surface.
-static UIView *R4GameSurfaceView(NSMutableArray<NSString *> *candidateDescriptions) {
+static UIView *R4GameSurfaceView(NSMutableArray<NSString *> *candidateDescriptions,
+                                  BOOL *outSelectedVisible,
+                                  NSUInteger *outWindowCount) {
     NSMutableArray<UIView *> *candidates = [NSMutableArray array];
     NSMutableArray<UIWindow *> *windows = [NSMutableArray array];
     UIApplication *application = [UIApplication sharedApplication];
-    for (UIWindow *window in application.windows) {
-        if (window && ![windows containsObject:window]) [windows addObject:window];
-    }
     for (UIScene *scene in application.connectedScenes) {
         if (![scene isKindOfClass:[UIWindowScene class]]) continue;
         for (UIWindow *window in ((UIWindowScene *)scene).windows) {
             if (window && ![windows containsObject:window]) [windows addObject:window];
         }
     }
+    if (outWindowCount) *outWindowCount = windows.count;
     NSUInteger visited = 0;
     for (UIWindow *window in windows) {
         if (window == gR4MapView.window) continue;
@@ -622,6 +622,7 @@ static UIView *R4GameSurfaceView(NSMutableArray<NSString *> *candidateDescriptio
             bestVisible = candidate;
         }
     }
+    if (outSelectedVisible) *outSelectedVisible = bestVisible != nil;
     return bestVisible ?: bestAny;
 }
 
@@ -642,6 +643,8 @@ static bool R4ReadVisualField(uintptr_t address, uint64_t offset, void *out, siz
 static uint32_t R4RefreshSurfaceProjection(const ProbeRecord &rec) {
     uint32_t problems = 0;
     NSMutableArray<NSString *> *surfaceCandidates = [NSMutableArray array];
+    BOOL surfaceSelectedVisible = NO;
+    NSUInteger surfaceWindowCount = 0;
     bool haveOrigin = false;
     bool haveScaleX = false;
     bool haveScaleY = false;
@@ -695,7 +698,7 @@ static uint32_t R4RefreshSurfaceProjection(const ProbeRecord &rec) {
     if (!haveOrigin || parentAddress == 0) problems |= kR4ProjectionProblemNoAttachedVisual;
     if (!haveScaleX) problems |= kR4ProjectionProblemNoXAxis;
     if (!haveScaleY) problems |= kR4ProjectionProblemNoYAxis;
-    UIView *const surfaceView = R4GameSurfaceView(surfaceCandidates);
+    UIView *const surfaceView = R4GameSurfaceView(surfaceCandidates, &surfaceSelectedVisible, &surfaceWindowCount);
     if (!gR4MapView || !surfaceView) problems |= kR4ProjectionProblemNoSurfaceView;
     eightball_r4::SurfaceProjection next = {};
     if (problems == 0) {
@@ -739,15 +742,13 @@ static uint32_t R4RefreshSurfaceProjection(const ProbeRecord &rec) {
         fields[@"ccNodePositionOffset"] = @"0x298";
         fields[@"ccNodeParentOffset"] = @"0x2e0";
         fields[@"conversion"] = @"existing_CCNode_convertToWindowSpace_surface_bounds_then_UIKit_live_game_surface_to_window_to_overlay";
-        fields[@"surfaceLookup"] = @"UIApplication_windows_to_CCGLView_MCPlatform_UIView_subviews_largest_visible";
+        fields[@"surfaceLookup"] = @"connected_UIWindowScene_windows_to_CCGLView_MCPlatform_UIView_subviews_largest_visible";
         fields[@"platformViewClassFound"] = @(NSClassFromString(@"CCGLView_MCPlatform") != nil);
         fields[@"surfaceCandidateCount"] = @(surfaceCandidates.count);
         fields[@"surfaceCandidates"] = [surfaceCandidates copy];
-        fields[@"applicationWindowCount"] = @([UIApplication sharedApplication].windows.count);
+        fields[@"scannedWindowCount"] = @(surfaceWindowCount);
         if (surfaceView) {
-            fields[@"surfaceSelection"] = ([surfaceCandidates indexOfObjectIdenticalTo:surfaceView] == NSNotFound)
-                ? @"unlisted" : ((surfaceView.window && surfaceView.window.hidden == NO &&
-                    !surfaceView.hidden && surfaceView.alpha > 0.01) ? @"largest_visible" : @"largest_fallback");
+            fields[@"surfaceSelection"] = surfaceSelectedVisible ? @"largest_visible" : @"largest_fallback";
             fields[@"surfaceViewClass"] = NSStringFromClass([surfaceView class]);
             fields[@"surfaceBounds"] = NSStringFromCGRect(surfaceView.bounds);
             fields[@"surfaceFrameInItsWindow"] = NSStringFromCGRect([surfaceView convertRect:surfaceView.bounds toView:nil]);
