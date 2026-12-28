@@ -1,8 +1,8 @@
 # v8.3.0 — guarded configurable spin / English (R3)
 
-**Implementation status: host-tested and compiled for arm64 iOS in GitHub Actions; the first operator-supplied device run shows R3 native delivery, exact raw readback and a launch-spin difference on three real shots.** The full signed-axis physics map and retained-feature cooperation are still pending. The package is built from the same overlay that retains v7 automatic aim and the guarded v8.2 R2 power controls. Aim, power and spin are three separate arms and cannot be active together.
+**Implementation status: host-tested and compiled for arm64 iOS in GitHub Actions; the first operator-supplied device run shows R3 native delivery, exact raw readback and a launch-spin difference on three real shots. The operator then reports side left/right and vertical up/down all worked.** Directional R3 function passed operator testing. A raw instrumented sweep of those later axis trials and retained-feature cooperation in this binary were not supplied with that report. The package is built from the same overlay that retains v7 automatic aim and the guarded v8.2 R2 power controls. Aim, power and spin are three separate arms and cannot be active together.
 
-The operator reported that **all v8.2.0 checks passed**, including configurable power and Automatic Aim cooperation. That is an operator report, not an instrumented result measured in this workspace. The v8.3.0 R3 evidence now supplied is an operator-supplied device capture, decoded and compared against its event stream in this workspace; the workspace did not run the device. It contains three successful guarded real shots and one safe inactivity timeout. The operator has not yet reported the visible cue-ball response or panel wording. This guide separates the earlier raw-verified R2 baseline, static analysis of the game, host-tested code, and the new R3 run evidence.
+The operator reported that **all v8.2.0 checks passed**, including configurable power and Automatic Aim cooperation. That is an operator report, not an instrumented result measured in this workspace. The v8.3.0 R3 evidence now supplied is an operator-supplied device capture, decoded and compared against its event stream in this workspace; the workspace did not run the device. It contains three successful guarded real shots and one safe inactivity timeout. After that capture the operator reported doing side left and right and vertical up and down, and that all of them worked. That directional pass is an operator observation, not a measured result from additional trace files. This guide separates the earlier raw-verified R2 baseline, static analysis of the game, host-tested code, and the R3 run evidence.
 
 ## Version and retained features
 
@@ -32,7 +32,7 @@ The selection is two integer percentages, each on the 10% grid from −100 throu
 
 Each valid percentage is encoded directly as binary64 (`60` gives `60 / 100.0`, not a renormalized approximation). Examples: `(0,0)`, `(±100,0)`, `(0,±100)`, `(30,−40)`, `(±70,±70)` and `(±60,±80)` are valid. `(80,70)`, `(100,10)` and `(100,100)` are outside the disk and refused. The buttons step one axis by 10%. At the rim a step that would leave the disk is refused without clamping or rotating the other component. Moving inward remains allowed.
 
-These are the native coordinate directions read from `VisualEnglishControl` disassembly. **Which physical side/top/back spin each sign produces, and the actual cue-ball response curve, are not device-validated here.** The plain `X` and `Y` labels in the UI are intentional. Do not treat “vertical +” as a proven top-spin label until raw R3 shots establish the mapping.
+These are the native coordinate directions read from `VisualEnglishControl` disassembly. The operator reports that side left/right and vertical up/down all worked on the device, so the four directions have an operator-observed functional pass. The raw capture reviewed in this workspace directly covers only `(+1,0)`, where it shows strong positive launch Z-spin. No raw files for the later directional trials were supplied, so their exact spin-component signs, magnitudes and cue-ball curves are not measured here. The plain `X` and `Y` labels in the UI are intentional; the directional evidence for the other signs is the operator's report, not a raw axis sweep in this repository.
 
 ## Why this mechanism
 
@@ -151,14 +151,18 @@ Observed delivery and raw readback:
 
 The sampling window ends immediately before the first abrupt cue velocity change. The three real shots requested the same native +100% side-X vector, traveled along three different launch directions, and all launched with strong positive Z spin. The two full-power shots differ in Z by only about 0.049 raw units. The zero-English control's Z was exactly zero before its first collision. Spin X/Y at launch is not the distinguishing component. Post-contact Z is not a clean effect measure: it changes sharply at collisions in real shots and even the control later develops nonzero Z from cushion contact. These observations establish a launch-state spin difference consistent with requested English reaching the shot; they do not by themselves quantify the visible curve or pocket result.
 
-R3 raw native delivery and induced launch spin are now device-observed. The remaining acceptance work is:
+R3 raw native delivery and induced launch spin are device-observed. The remaining work below is separated by evidence type.
 
-1. **Signs and magnitude:** exercise negative side X, vertical ±Y, a diagonal and smaller requested magnitudes, with comparable aim/power where practical. Record visible cue-ball path, spin X/Y/Z and shot outcome. Only side +100%, vertical 0% was shot for real in this run, so right/left/top/back physical naming and dose ordering remain unvalidated.
-2. **Lifecycle beyond natural timeout:** this run proves normal release at launch and timeout with no calls. Explicit Arm-off/Master-off cancellation during guarding and post-off ordinary drags are not exercised here.
+**Follow-up operator report — directional functional pass.** After the raw review, the operator reported testing side left and right and vertical up and down, and that all worked. This resolves the earlier open question of whether R3 produces usable response in all four cardinal directions at the operator-observation level. It is a direct operator report; no additional trace, event or session files for those trials were supplied, so the raw table above remains the first run's three `(+1,0)` shots and one control. Do not represent the later left/right/up/down results as raw-measured component signs or magnitudes.
+
+Optional remaining work if a broader instrumented acceptance record is wanted:
+
+1. **Instrumented axis sweep and dose ordering:** capture the later directional trials or repeat them with raw logs. Compare side −100% and +100%, vertical −100% and +100%, a diagonal and smaller requested magnitudes under comparable aim/power. Record raw English bits, launch spin X/Y/Z, visible path and shot outcome. The operator has functionally passed the four cardinal directions; this item is about measured sign components, magnitude ordering and curve strength, not whether those buttons work.
+2. **Lifecycle beyond natural timeout:** this run proves normal release at launch and timeout with no calls. Explicit Arm-off/Master-off cancellation during guarding and post-off ordinary drags are not exercised by the supplied capture.
 3. **Retained cooperation in v8.3.0:** re-exercise R2 configurable power and automatic aim in this binary. Their v8.2.0 pass is operator-reported and is not evidence for this build. No aim or R2 trial appears in the supplied v8.3.0 stream.
-4. **Operator observation:** the files do not contain what the panel visually displayed, whether the cue ball behaved as expected on screen, or whether any shot pocketed.
+4. **Detailed operator observations:** the supplied files do not contain panel wording, the exact observed cue path or pocket outcome. The follow-up establishes that all four R3 directions worked but does not separately quantify those details.
 
-Until those are reported, the full signed-axis physics mapping, shot-consumer strength and retained-feature cooperation remain pending. “Spin became nonzero” alone is not the acceptance standard; the evidence above instead ties an exact native target transition to a launch-spin difference against the zero-English control.
+“Spin became nonzero” alone is not the acceptance standard: the supplied evidence instead ties an exact native target transition to a launch-spin difference against the zero-English control, and the operator's follow-up confirms successful use of all four directions.
 
 ## Known limits
 
