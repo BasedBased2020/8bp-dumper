@@ -529,8 +529,8 @@ static void WriteSessionInfo(void) {
     NSISO8601DateFormatter *formatter = [[NSISO8601DateFormatter alloc] init];
     NSString *started = [formatter stringFromDate:[NSDate date]];
     NSDictionary *info = @{
-        @"product": @"EightBallDynamicProbe-v8.0.1-PowerAim",
-        @"probeVersion": @"8.0.1",
+        @"product": @"EightBallDynamicProbe-v8.2.0-PowerAim",
+        @"probeVersion": @"8.2.0",
         @"formatVersion": @(kProbeFormatVersion),
         @"headerBytes": @(sizeof(ProbeFileHeader)),
         @"recordBytes": @(sizeof(ProbeRecord)),
@@ -539,8 +539,9 @@ static void WriteSessionInfo(void) {
         @"startedUTC": started ?: @"",
         @"tracePrefix": [@"8bp_trace_" stringByAppendingString:gSessionStamp ?: @""],
         @"eventLog": EightBallV7EventFileName(),
-        @"controlMode": @"automatic-direct-pot-aim-and-r2-configurable-power",
-        @"writeTarget": @"VisualGuide.guideAimAngle (guideAddress+0x28) for v7 aim only, or VisualCue.mPower (cueAddress+0x3f0) for R2 power only; never both in one trial",
+        @"controlMode": @"automatic-direct-pot-aim-and-guarded-r2-configurable-power",
+        @"writeTarget": @"VisualGuide.guideAimAngle (guideAddress+0x28) for v7 aim only, or VisualCue.mPower (cueAddress+0x3f0) through the original setPower method for R2 power only; never both in one trial",
+        @"powerGuard": @"After one guarded target store, original -[VisualCue setPower:] calls for the exact trial cue are redirected to the selected target until launch or timeout.",
         @"defaultAllWritesDisabled": @YES,
         @"send": @"Send the .bin trace files, session.json, and the matching 8bp_v8_events_*.jsonl.",
     };

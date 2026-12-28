@@ -1,13 +1,16 @@
-// v8: R2 configurable power beside the retained v7 automatic direct-pot aim
+// v8.2: guarded R2 configurable power beside the retained v7 automatic aim
 // for 8BP 56.36.1. This is the only translation unit allowed to write game
 // memory, and aim/power cannot be armed together.
 //
 // v7 aim: one VisualGuide+0x28 write on the first eligible power pull, after
 // solving the selected ball/pocket. Invalid geometry or a blocked path writes
-// nothing. R2 power: at most one VisualCue+0x3f0 write, only while the user is
-// still holding a stable power pull. It is never a correction loop. Every
-// calculation, intervention, readback and launch observation is logged beside
-// the unchanged v4 raw trace format.
+// nothing. R2 power: after a stable active hold, store the selected binary64
+// once through the game's original -[VisualCue setPower:]. That method is then
+// guarded for this exact cue until release/launch: the game's later touch
+// recomputations become requests for the selected target instead of
+// overwriting it. The guard is disengaged on master-off, bypass, launch or
+// timeout. Every calculation, intervention, readback and launch observation is
+// logged beside the unchanged v4 raw trace format.
 
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
@@ -17,6 +20,7 @@
 #include "AimGeometry.h"
 #include "PowerControl.h"
 
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -60,6 +64,120 @@ typedef NS_ENUM(NSInteger, EightBallPowerPhase) {
 };
 
 static const uint64_t kV8VisualCuePowerOffset = 0x3f0;
+
+// ---------------------------------------------------------------------------
+// v8.2 power guard.
+//
+// Static analysis of 56.36.1 and the v8.0.1 release trace agree on the path:
+// delayed touch actions call -[VisualCue setPower:] with x2 pointing to the
+// natural binary64. The original method clamps/stores mPower and recomputes
+// mCurrentPowerOffset. Replacing this one method IMP lets the selected target
+// survive the game's own release recomputation without racing its shot code.
+// Only the exact VisualCue under an engaged trial is redirected; all other
+// calls enter the original IMP with the original pointer unchanged.
+// ---------------------------------------------------------------------------
+
+typedef void (*V82SetPowerFunction)(void *, void *, const double *);
+static V82SetPowerFunction gV82OriginalSetPower = NULL;
+static std::atomic<bool> gV82PowerGuardEngaged(false);
+static std::atomic<uintptr_t> gV82PowerGuardCue(0);
+static std::atomic<uint64_t> gV82PowerGuardTargetBits(0);
+static std::atomic<uint64_t> gV82PowerGuardCallsSeen(0);
+static std::atomic<uint64_t> gV82PowerGuardInputsReplaced(0);
+static std::atomic<uint64_t> gV82PowerGuardLastInputBits(0);
+static std::atomic<uint64_t> gV82PowerGuardFirstDifferentBits(~0ULL);
+
+static uint64_t V82DoubleBits(double value) {
+    uint64_t bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    return bits;
+}
+
+static double V82DoubleFromBits(uint64_t bits) {
+    double value = 0.0;
+    std::memcpy(&value, &bits, sizeof(value));
+    return value;
+}
+
+static void V82GuardedSetPower(void *object, void *selector, const double *incoming) {
+    using namespace eightball_power_v8;
+    V82SetPowerFunction original = gV82OriginalSetPower;
+    if (!original) return;
+    const bool engaged = gV82PowerGuardEngaged.load(std::memory_order_acquire);
+    const bool sameCue = engaged && object == (void *)gV82PowerGuardCue.load(std::memory_order_relaxed);
+    const uint64_t targetBits = sameCue ? gV82PowerGuardTargetBits.load(std::memory_order_relaxed) : 0;
+    const double target = V82DoubleFromBits(targetBits);
+    const bool targetValid = sameCue && std::isfinite(target) && target >= 0.0 && target <= 1.0;
+    if (DecideGuardedSetPower(engaged, sameCue, targetValid) == GuardCallDecision::UseRequestedTarget) {
+        gV82PowerGuardCallsSeen.fetch_add(1, std::memory_order_relaxed);
+        if (incoming) {
+            uint64_t incomingBits = 0;
+            std::memcpy(&incomingBits, incoming, sizeof(incomingBits));
+            gV82PowerGuardLastInputBits.store(incomingBits, std::memory_order_relaxed);
+            if (IncomingDiffersFromTarget(incoming, targetBits)) {
+                uint64_t expected = ~0ULL;
+                gV82PowerGuardFirstDifferentBits.compare_exchange_strong(
+                    expected, incomingBits, std::memory_order_relaxed);
+                gV82PowerGuardInputsReplaced.fetch_add(1, std::memory_order_relaxed);
+            }
+        } else {
+            gV82PowerGuardInputsReplaced.fetch_add(1, std::memory_order_relaxed);
+        }
+        original(object, selector, &target);
+        return;
+    }
+    original(object, selector, incoming);
+}
+
+static BOOL V82EnsurePowerGuardInstalled(void) {
+    static BOOL attempted = NO;
+    static BOOL ready = NO;
+    if (attempted) return ready;
+    attempted = YES;
+    Class cls = objc_getClass("VisualCue");
+    SEL selector = sel_registerName("setPower:");
+    Method method = cls ? class_getInstanceMethod(cls, selector) : NULL;
+    IMP original = method ? method_getImplementation(method) : NULL;
+    IMP replacement = reinterpret_cast<IMP>(&V82GuardedSetPower);
+    if (!original || original == replacement) return NO;
+    gV82OriginalSetPower = reinterpret_cast<V82SetPowerFunction>(original);
+    method_setImplementation(method, replacement);
+    ready = method_getImplementation(method) == replacement;
+    if (!ready) gV82OriginalSetPower = NULL;
+    return ready;
+}
+
+struct V82PowerGuardSnapshot {
+    bool engaged;
+    uint64_t callsSeen;
+    uint64_t inputsReplaced;
+    uint64_t lastInputBits;
+    uint64_t firstDifferentBits;
+};
+
+static V82PowerGuardSnapshot V82SnapshotPowerGuard(void) {
+    V82PowerGuardSnapshot snapshot;
+    snapshot.engaged = gV82PowerGuardEngaged.load(std::memory_order_acquire);
+    snapshot.callsSeen = gV82PowerGuardCallsSeen.load(std::memory_order_relaxed);
+    snapshot.inputsReplaced = gV82PowerGuardInputsReplaced.load(std::memory_order_relaxed);
+    snapshot.lastInputBits = gV82PowerGuardLastInputBits.load(std::memory_order_relaxed);
+    snapshot.firstDifferentBits = gV82PowerGuardFirstDifferentBits.load(std::memory_order_relaxed);
+    return snapshot;
+}
+
+static void V82EngagePowerGuard(uintptr_t cueAddress, double target) {
+    gV82PowerGuardCallsSeen.store(0, std::memory_order_relaxed);
+    gV82PowerGuardInputsReplaced.store(0, std::memory_order_relaxed);
+    gV82PowerGuardLastInputBits.store(0, std::memory_order_relaxed);
+    gV82PowerGuardFirstDifferentBits.store(~0ULL, std::memory_order_relaxed);
+    gV82PowerGuardTargetBits.store(V82DoubleBits(target), std::memory_order_relaxed);
+    gV82PowerGuardCue.store(cueAddress, std::memory_order_relaxed);
+    gV82PowerGuardEngaged.store(true, std::memory_order_release);
+}
+
+static BOOL V82DisengagePowerGuard(void) {
+    return gV82PowerGuardEngaged.exchange(false, std::memory_order_acq_rel) ? YES : NO;
+}
 
 static double V7NormalizeRad(double angle) {
     return eightball_aim_v7::NormalizeRadians(angle);
@@ -123,7 +241,7 @@ static NSMutableDictionary *V7Event(NSString *name) {
     gV7EventSeq++;
     return [@{@"seq": @(gV7EventSeq),
               @"event": name,
-              @"product": @"EightBallDynamicProbe-v7",
+              @"product": @"EightBallDynamicProbe-v8.2.0-PowerAim",
               @"sessionIdHex": [NSString stringWithFormat:@"%016llx", (unsigned long long)gV7SessionId]}
             mutableCopy];
 }
@@ -147,6 +265,18 @@ static id V7JSONDouble(double value) {
 
 static NSString *V7Hex(uint64_t value) {
     return [NSString stringWithFormat:@"0x%llx", (unsigned long long)value];
+}
+
+static void V82AddPowerGuardFields(NSMutableDictionary *event, V82PowerGuardSnapshot snapshot) {
+    event[@"powerGuardEngaged"] = @(snapshot.engaged);
+    event[@"powerGuardCallsSeen"] = @(snapshot.callsSeen);
+    event[@"powerGuardInputsReplaced"] = @(snapshot.inputsReplaced);
+    if (snapshot.callsSeen > 0) {
+        event[@"powerGuardLastInput"] = V7JSONDouble(V82DoubleFromBits(snapshot.lastInputBits));
+    }
+    if (snapshot.firstDifferentBits != ~0ULL) {
+        event[@"powerGuardFirstReplacedInput"] = V7JSONDouble(V82DoubleFromBits(snapshot.firstDifferentBits));
+    }
 }
 
 static NSString *V7PocketName(int index) {
@@ -457,21 +587,21 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
 
 - (void)logSessionConfiguration {
     NSMutableDictionary *event = V7Event(@"session_configured");
-    event[@"probeVersion"] = @"8.0.1";
-    event[@"eventSchema"] = @5;
+    event[@"probeVersion"] = @"8.2.0";
+    event[@"eventSchema"] = @6;
     event[@"traceMagic"] = @"8BPTRC04";
     event[@"traceFormatVersion"] = @(kProbeFormatVersion);
     event[@"traceRecordBytes"] = @(sizeof(ProbeRecord));
-    event[@"mode"] = @"automatic_direct_pot_aim_and_r2_configurable_power";
+    event[@"mode"] = @"automatic_direct_pot_aim_and_guarded_r2_configurable_power";
     event[@"solverVersion"] = @"ghost_ball_centerline_v1";
     event[@"targetField"] = @"VisualGuide.guideAimAngle";
     event[@"targetFieldOffset"] = @"0x28";
     event[@"allowedGameModes"] = @[@5, @7];
     event[@"requiresLocalPlayerAndTurnEntry"] = @YES;
     event[@"requiresPowerModeRisingEdge"] = @YES;
-    event[@"maxWritesPerTrial"] = @1;
-    event[@"maxWritesPerArm"] = @1;
-    event[@"maxWritesPerShot"] = @1;
+    event[@"maxDirectWritesPerAimTrial"] = @1;
+    event[@"maxDirectWritesPerArm"] = @1;
+    event[@"maxDirectWritesPerShot"] = @1;
     event[@"writeValue"] = @"exact_calculated_heading_binary64";
     event[@"manualOffsetRoundingApplied"] = @NO;
     event[@"defaultTargetBall"] = @1;
@@ -495,8 +625,8 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
     event[@"defaultMasterEnabled"] = @NO;
     event[@"defaultAimTestEnabled"] = @NO;
     event[@"defaultDryRun"] = @NO;
-    event[@"runtimeFeatures"] = @[@"v7_1_automatic_aim", @"r2_configurable_power"];
-    event[@"powerMode"] = @"r2_configurable_power_normalized";
+    event[@"runtimeFeatures"] = @[@"v7_1_automatic_aim", @"r2_guarded_configurable_power"];
+    event[@"powerMode"] = @"r2_guarded_configurable_power_normalized";
     event[@"powerTargetField"] = @"VisualCue.mPower";
     event[@"powerTargetFieldOffset"] = @"0x3f0";
     event[@"powerTargetMinPercent"] = @(eightball_power_v8::kMinTargetPercent);
@@ -507,12 +637,14 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
     event[@"powerCommitStableActiveSamples"] = @(eightball_power_v8::kStableSamplesRequired);
     event[@"powerStabilitySignals"] = @[@"cue.power", @"cue.previousTouchPointX", @"cue.previousTouchPointY"];
     event[@"powerReadbackTolerance"] = @(eightball_power_v8::kReadbackTolerance);
-    event[@"maxPowerWritesPerTrial"] = @1;
-    event[@"maxPowerWritesPerArm"] = @1;
-    event[@"maxPowerWritesPerShot"] = @1;
-    event[@"powerCorrectionWritesAllowed"] = @NO;
+    event[@"maxDirectPowerStoresPerTrial"] = @1;
+    event[@"maxDirectPowerStoresPerArm"] = @1;
+    event[@"maxDirectPowerStoresPerShot"] = @1;
+    event[@"powerGuardPolicy"] = @"guard_original_VisualCue_setPower_for_exact_cue_after_commit";
+    event[@"powerGuardSubstitutionScope"] = @"engaged_trial_only_exact_cue_only_original_IMP_terminates_at_launch_or_timeout";
+    event[@"powerGuardInstallPolicy"] = @"lazy_on_first_real_power_arm";
     event[@"powerTargetsObservedInV6"] = @[@"0.3403", @"1.0"];
-    event[@"powerCommitPolicy"] = @"single_store_only_after_identical_hold_then_read_only_tracking";
+    event[@"powerCommitPolicy"] = @"one_initial_store_after_identical_hold_then_guard_until_launch";
     event[@"powerLaunchMetric"] = @"hypot(cueBall.velocityX, cueBall.velocityY) first sampled speed above launchSpeedThreshold";
     event[@"panelLayout"] = @"v8_0_1_fixed_width_pinned_header_and_status_scrolling_controls";
     event[@"directory"] = gV7Directory ?: @"";
@@ -545,8 +677,10 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
 - (void)setMasterEnabled:(BOOL)enabled {
     if (_masterEnabled == enabled) return;
     _masterEnabled = enabled;
+    const BOOL guardWasEngaged = !enabled && V82DisengagePowerGuard();
     NSMutableDictionary *change = V7Event(@"master_changed");
     change[@"enabled"] = @(enabled);
+    change[@"powerGuardWasEngaged"] = @(guardWasEngaged);
     change[@"sampleNo"] = @(self.lastSampleNo);
     change[@"monotonicNs"] = @(self.lastMonoNs);
     V7WriteEvent(change);
@@ -567,6 +701,19 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
             cancel[@"writesIssued"] = @(self.powerWriteIssued ? 1 : 0);
             V7WriteEvent(cancel);
             self.statusText = @"CANCELLED - master off; no power write";
+        } else if (guardWasEngaged) {
+            _powerTestEnabled = NO;
+            self.powerPhase = EightBallPowerPhaseIdle;
+            NSMutableDictionary *disarmed = V7Event(@"power_guard_disarmed");
+            disarmed[@"powerTrialId"] = @(self.powerTrialId);
+            disarmed[@"targetPercent"] = @(self.powerTargetPercent);
+            disarmed[@"reason"] = @"master_disabled";
+            disarmed[@"sampleNo"] = @(self.lastSampleNo);
+            disarmed[@"monotonicNs"] = @(self.lastMonoNs);
+            disarmed[@"powerGuardWasEngaged"] = @(guardWasEngaged);
+            V82AddPowerGuardFields(disarmed, V82SnapshotPowerGuard());
+            V7WriteEvent(disarmed);
+            self.statusText = @"CANCELLED - master off; power guard released";
         }
         const BOOL wasArmed = (self.phase == EightBallTrialPhaseArmed);
         _aimTestEnabled = NO;
@@ -733,6 +880,21 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
             [self notifyState];
             return;
         }
+        const BOOL needsGuard = !self.dryRun;
+        if (needsGuard && !V82EnsurePowerGuardInstalled()) {
+            self.statusText = @"PWR UNAVAILABLE - game setter could not be guarded; no write";
+            NSMutableDictionary *refused = V7Event(@"power_guard_unavailable");
+            refused[@"targetPercent"] = @(self.powerTargetPercent);
+            refused[@"reason"] = @"VisualCue_setPower_method_not_found";
+            refused[@"writePerformed"] = @NO;
+            refused[@"writesIssued"] = @0;
+            refused[@"sampleNo"] = @(self.lastSampleNo);
+            refused[@"monotonicNs"] = @(self.lastMonoNs);
+            V7WriteEvent(refused);
+            [self notifyState];
+            return;
+        }
+        (void)V82DisengagePowerGuard();
         _powerTestEnabled = YES;
         self.powerPhase = EightBallPowerPhaseArmed;
         self.powerTrialId++;
@@ -761,7 +923,9 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
         armed[@"targetPercent"] = @(self.powerTargetPercent);
         armed[@"targetNormalized"] = @(self.requestedPower);
         armed[@"writeIntent"] = @(!self.dryRun);
-        armed[@"mode"] = self.dryRun ? @"power_control_no_write" : @"r2_power_write";
+        armed[@"mode"] = self.dryRun ? @"power_control_no_write" : @"r2_guarded_power";
+        armed[@"powerGuardRequired"] = @(needsGuard);
+        armed[@"powerGuardInstalled"] = @(needsGuard);
         armed[@"requiresStableActiveSamples"] = @(kStableSamplesRequired);
         armed[@"stabilitySignals"] = @[@"cue.power", @"cue.previousTouchPointX", @"cue.previousTouchPointY"];
         armed[@"sampleNo"] = @(self.lastSampleNo);
@@ -843,7 +1007,7 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
     event[@"powerTrialId"] = @(self.powerTrialId);
     event[@"targetPercent"] = @(self.powerTargetPercent);
     event[@"targetNormalized"] = @(self.requestedPower);
-    event[@"mode"] = self.powerCommittedWasDryRun ? @"power_control_no_write" : @"r2_power_write";
+    event[@"mode"] = self.powerCommittedWasDryRun ? @"power_control_no_write" : @"r2_guarded_power";
     event[@"trigger"] = @"powerMode_rising_edge_while_local_player_eligible";
     event[@"baselinePower"] = V7JSONDouble(rec.cue.power);
     event[@"baselinePreviousTouchX"] = V7JSONDouble(rec.cue.previousTouchPointX);
@@ -885,12 +1049,21 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
         [self cancelPowerBeforeCommitWithReason:@"write_gate_rejected" record:rec];
         return;
     }
+    V82SetPowerFunction original = gV82OriginalSetPower;
+    if (!original) {
+        [self cancelPowerBeforeCommitWithReason:@"power_guard_not_installed" record:rec];
+        return;
+    }
     const double beforeSample = rec.cue.power;
     volatile double *slot = (volatile double *)(rec.cueAddress + kV8VisualCuePowerOffset);
     const double before = *slot;
-    *slot = requested;
+    // The one explicit target store goes through the game's original method:
+    // it clamps and also updates the derived power-gauge offset at +0x458.
+    original((void *)rec.cueAddress, (void *)sel_registerName("setPower:"), &requested);
     const double after = *slot;
     const BOOL matches = std::isfinite(after) && std::fabs(after - requested) <= kReadbackTolerance;
+    if (matches) V82EngagePowerGuard(rec.cueAddress, requested);
+    const V82PowerGuardSnapshot guard = V82SnapshotPowerGuard();
     rec.cue.power = after;
     self.powerAtCommitBefore = before;
     self.powerAtCommitAfter = after;
@@ -900,8 +1073,8 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
     self.powerPhase = EightBallPowerPhaseCommitted;
     _powerTestEnabled = NO;
     self.statusText = matches
-        ? [NSString stringWithFormat:@"PWR COMMITTED %d%% - RELEASE finger; no more writes", self.powerTargetPercent]
-        : @"PWR WRITE READBACK FAILED - no more writes; tracking";
+        ? [NSString stringWithFormat:@"PWR COMMITTED %d%% - guard active; RELEASE to shoot", self.powerTargetPercent]
+        : @"PWR WRITE READBACK FAILED - guard not engaged; tracking";
 
     NSMutableDictionary *event = V7Event(@"power_committed");
     event[@"powerTrialId"] = @(self.powerTrialId);
@@ -926,8 +1099,11 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
     event[@"binary64ExactReadback"] = @(after == requested);
     event[@"writePerformed"] = @YES;
     event[@"writesIssued"] = @1;
-    event[@"maxWritesForThisTrial"] = @1;
-    event[@"correctionWritesAllowed"] = @NO;
+    event[@"directStoresThisTrial"] = @1;
+    event[@"maxDirectStoresForThisTrial"] = @1;
+    event[@"powerGuardPolicy"] = @"original_VisualCue_setPower_interposed_for_exact_cue_after_commit";
+    event[@"automaticGuardSubstitutionsPermitted"] = @YES;
+    V82AddPowerGuardFields(event, guard);
     event[@"gameMode"] = V7JSONDouble(rec.game.gameMode);
     event[@"powerModeActive"] = @(rec.cue.powerMode != 0.0);
     V7WriteEvent(event);
@@ -943,13 +1119,16 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
     const BOOL readable = std::isfinite(rec.cue.power);
     const double error = readable ? rec.cue.power - self.requestedPower : NAN;
     const BOOL matched = readable && std::fabs(error) <= kReadbackTolerance;
+    const V82PowerGuardSnapshot guard = V82SnapshotPowerGuard();
+    const BOOL guardOwnedRelease = self.powerCommittedWasDryRun || guard.engaged;
     const BOOL held = self.powerWriteIssued && !self.powerDriftObserved &&
-                      releaseObservation == HeldObservation::ReleasedStillRequested;
+                      releaseObservation == HeldObservation::ReleasedStillRequested &&
+                      guardOwnedRelease;
     NSMutableDictionary *event = V7Event(@"power_released");
     event[@"powerTrialId"] = @(self.powerTrialId);
     event[@"targetPercent"] = @(self.powerTargetPercent);
     event[@"requestedNormalizedPower"] = @(self.requestedPower);
-    event[@"mode"] = self.powerCommittedWasDryRun ? @"power_control_no_write" : @"r2_power_write";
+    event[@"mode"] = self.powerCommittedWasDryRun ? @"power_control_no_write" : @"r2_guarded_power";
     event[@"triggerSample"] = @(self.powerTriggerSample);
     event[@"commitSample"] = self.powerCommitSample ? (id)@(self.powerCommitSample) : (id)[NSNull null];
     event[@"releaseSample"] = @(rec.sampleNo);
@@ -961,8 +1140,10 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
     event[@"releasePowerMatchesRequested"] = @(matched);
     event[@"writePerformed"] = @(self.powerWriteIssued);
     event[@"writesIssued"] = @(self.powerWriteIssued ? 1 : 0);
+    event[@"directStoresIssued"] = @(self.powerWriteIssued ? 1 : 0);
     event[@"driftObservedAfterWrite"] = @(self.powerDriftObserved);
     event[@"powerHeldAtRelease"] = @(held);
+    if (self.powerWriteIssued) V82AddPowerGuardFields(event, guard);
     if (self.powerWriteIssued) {
         event[@"samplesFromCommit"] = @(rec.sampleNo - self.powerCommitSample);
         event[@"nsFromCommit"] = @(rec.monotonicNs - self.powerCommitMonoNs);
@@ -972,7 +1153,7 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
     NSString *releaseStatus = nil;
     if (self.powerWriteIssued) {
         releaseStatus = held ? @"PWR TRACKING - target held at release; waiting launch"
-                             : @"PWR TRACKING - readback changed after write; natural launch tracked";
+                             : @"PWR TRACKING - target not held at release; natural launch tracked";
     } else if (self.powerCommittedWasDryRun) {
         releaseStatus = @"PWR CONTROL - natural power released; waiting launch";
     } else {
@@ -991,14 +1172,17 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
     const BOOL readable = std::isfinite(rec.cue.power);
     const double powerError = readable ? rec.cue.power - self.requestedPower : NAN;
     const BOOL matched = readable && std::fabs(powerError) <= kReadbackTolerance;
+    const V82PowerGuardSnapshot guard = V82SnapshotPowerGuard();
+    const BOOL guardOwnedLaunch = self.powerCommittedWasDryRun || guard.engaged;
     const BOOL heldAtLaunch = self.powerWriteIssued && !self.powerDriftObserved &&
                               EvaluateCommitted(false, rec.cue.power, self.requestedPower) ==
-                                  HeldObservation::ReleasedStillRequested;
+                                  HeldObservation::ReleasedStillRequested &&
+                              guardOwnedLaunch;
     NSMutableDictionary *event = V7Event(@"power_launch_observed");
     event[@"powerTrialId"] = @(self.powerTrialId);
     event[@"targetPercent"] = @(self.powerTargetPercent);
     event[@"requestedNormalizedPower"] = @(self.requestedPower);
-    event[@"mode"] = self.powerCommittedWasDryRun ? @"power_control_no_write" : @"r2_power_write";
+    event[@"mode"] = self.powerCommittedWasDryRun ? @"power_control_no_write" : @"r2_guarded_power";
     event[@"triggerSample"] = @(self.powerTriggerSample);
     event[@"commitSample"] = self.powerCommitSample ? (id)@(self.powerCommitSample) : (id)[NSNull null];
     event[@"releaseSample"] = @(self.powerReleaseSample);
@@ -1012,8 +1196,11 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
     event[@"launchPowerMatchesRequested"] = @(matched);
     event[@"writePerformed"] = @(self.powerWriteIssued);
     event[@"writesIssued"] = @(self.powerWriteIssued ? 1 : 0);
+    event[@"directStoresIssued"] = @(self.powerWriteIssued ? 1 : 0);
     event[@"driftObservedAfterWrite"] = @(self.powerDriftObserved);
     event[@"powerHeldAtLaunch"] = @(heldAtLaunch);
+    if (self.powerWriteIssued) V82AddPowerGuardFields(event, guard);
+    event[@"powerGuardReleasedAtLaunch"] = @(V82DisengagePowerGuard());
     event[@"launchSpeed"] = @(speed);
     event[@"launchSpeedSquared"] = @(speed * speed);
     event[@"cueVelocityX"] = @(velocityX);
@@ -1033,11 +1220,12 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
 }
 
 - (void)timeoutPowerWithoutMotionWithRecord:(const ProbeRecord &)rec {
+    const V82PowerGuardSnapshot guard = V82SnapshotPowerGuard();
     NSMutableDictionary *event = V7Event(@"power_trial_ended_no_launch");
     event[@"powerTrialId"] = @(self.powerTrialId);
     event[@"targetPercent"] = @(self.powerTargetPercent);
     event[@"requestedNormalizedPower"] = @(self.requestedPower);
-    event[@"mode"] = self.powerCommittedWasDryRun ? @"power_control_no_write" : @"r2_power_write";
+    event[@"mode"] = self.powerCommittedWasDryRun ? @"power_control_no_write" : @"r2_guarded_power";
     event[@"triggerSample"] = @(self.powerTriggerSample);
     event[@"commitSample"] = self.powerCommitSample ? (id)@(self.powerCommitSample) : (id)[NSNull null];
     event[@"releaseSample"] = @(self.powerReleaseSample);
@@ -1048,7 +1236,10 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
     event[@"powerAtTimeout"] = V7JSONDouble(rec.cue.power);
     event[@"writePerformed"] = @(self.powerWriteIssued);
     event[@"writesIssued"] = @(self.powerWriteIssued ? 1 : 0);
+    event[@"directStoresIssued"] = @(self.powerWriteIssued ? 1 : 0);
     event[@"driftObservedAfterWrite"] = @(self.powerDriftObserved);
+    if (self.powerWriteIssued) V82AddPowerGuardFields(event, guard);
+    event[@"powerGuardReleasedAtTimeout"] = @(V82DisengagePowerGuard());
     V7WriteEvent(event);
     self.powerPhase = EightBallPowerPhaseIdle;
     _powerTestEnabled = NO;
@@ -1165,6 +1356,8 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
             self.powerDriftObserved = YES;
             if (!self.powerDriftEventSent) {
                 self.powerDriftEventSent = YES;
+                const V82PowerGuardSnapshot guard = V82SnapshotPowerGuard();
+                const BOOL guardWasEngaged = V82DisengagePowerGuard();
                 NSMutableDictionary *drift = V7Event(@"power_write_not_held");
                 drift[@"powerTrialId"] = @(self.powerTrialId);
                 drift[@"targetPercent"] = @(self.powerTargetPercent);
@@ -1176,11 +1369,13 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
                 drift[@"observedError"] = V7JSONDouble(rec.cue.power - self.requestedPower);
                 drift[@"writePerformed"] = @YES;
                 drift[@"writesIssued"] = @1;
-                drift[@"correctiveWritesIssued"] = @0;
+                drift[@"directStoresIssued"] = @1;
+                drift[@"guardWasEngagedAtBypass"] = @(guardWasEngaged);
+                V82AddPowerGuardFields(drift, guard);
                 drift[@"reason"] = active ? @"mPower_changed_while_power_mode_active"
                                           : @"mPower_not_requested_at_release";
                 V7WriteEvent(drift);
-                self.statusText = @"PWR OVERWRITTEN - natural power tracked; no more writes";
+                self.statusText = @"PWR BYPASSED GUARD - natural power tracked; guard off";
                 [self notifyState];
             }
         }
@@ -1755,7 +1950,7 @@ static UIColor *V7Color(uint32_t rgb, CGFloat alpha) {
     headerRow.spacing = 8.0;
     UILabel *title = [self labelWithText:@"8BP POWER + AIM" font:headerFont color:primaryText];
     [title setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
-    UILabel *version = [self labelWithText:@"v8.0.1" font:versionFont color:accent];
+    UILabel *version = [self labelWithText:@"v8.2.0" font:versionFont color:accent];
     [version setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
     UIButton *close = [UIButton buttonWithType:UIButtonTypeSystem];
     close.translatesAutoresizingMaskIntoConstraints = NO;
@@ -1837,7 +2032,7 @@ static UIColor *V7Color(uint32_t rgb, CGFloat alpha) {
     [powerRow addArrangedSubview:self.powerUpButton];
     [stack addArrangedSubview:powerRow];
 
-    UILabel *powerHint = [self labelWithText:@"R2: choose power, Arm, pull down, and HOLD STILL until status says PWR COMMITTED. Release to shoot. One write only; no corrections. Control logs natural pulls without writing."
+    UILabel *powerHint = [self labelWithText:@"R2 GUARD: choose power, Arm, pull down, and HOLD STILL until status says PWR COMMITTED. Release when ready. One initial write; the guard keeps the selected power through release. Control logs natural pulls without writing."
                                        font:smallFont
                                       color:secondaryText];
     powerHint.numberOfLines = 0;

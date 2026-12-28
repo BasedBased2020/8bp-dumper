@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <limits>
 
 using namespace eightball_power_v8;
@@ -128,11 +129,51 @@ static void TestCommittedReadback() {
     CHECK(EvaluateCommitted(false, requested, nan) == HeldObservation::ReleasedChanged);
 }
 
+static uint64_t V82DoubleBitsForTest(double value) {
+    uint64_t bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    return bits;
+}
+
+static void TestGuardPolicy() {
+    using eightball_power_v8::GuardCallDecision;
+    CHECK(DecideGuardedSetPower(true, true, true) == GuardCallDecision::UseRequestedTarget);
+    CHECK(DecideGuardedSetPower(false, true, true) == GuardCallDecision::PassThrough);
+    CHECK(DecideGuardedSetPower(true, false, true) == GuardCallDecision::PassThrough);
+    CHECK(DecideGuardedSetPower(true, true, false) == GuardCallDecision::PassThrough);
+
+    const double target = RequestedPower(45);
+    const uint64_t targetBits = 0x3fdccccccccccccdULL;
+    CHECK(V82DoubleBitsForTest(target) == targetBits);
+    const double same = 0.45;
+    const double naturalRelease = 0.4464;
+    const double naturalActive = 0.4517819339281892;
+    CHECK(same == target);
+    CHECK(!IncomingDiffersFromTarget(&same, targetBits));
+    CHECK(IncomingDiffersFromTarget(&naturalRelease, targetBits));
+    CHECK(IncomingDiffersFromTarget(&naturalActive, targetBits));
+    CHECK(IncomingDiffersFromTarget(NULL, targetBits));
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double inf = std::numeric_limits<double>::infinity();
+    CHECK(IncomingDiffersFromTarget(&nan, targetBits));
+    CHECK(IncomingDiffersFromTarget(&inf, targetBits));
+    CHECK(IncomingDiffersFromTarget(&target, 0x3fe0000000000000ULL));  // target is not 0.5
+    CHECK(IncomingDiffersFromTarget(&target, 0x3fdcccccccccccc0ULL));   // neighboring binary64 target
+
+    CHECK(!ShouldDisengageGuard(false, true, true, false));
+    CHECK(!ShouldDisengageGuard(true, true, true, false));
+    CHECK(ShouldDisengageGuard(true, false, true, false));
+    CHECK(ShouldDisengageGuard(true, true, false, false));
+    CHECK(ShouldDisengageGuard(true, true, true, true));
+    CHECK(ShouldDisengageGuard(false, false, false, true) == false);
+}
+
 int main() {
     TestTargetSelection();
     TestStableHoldCounting();
     TestSingleWriteGate();
     TestCommittedReadback();
+    TestGuardPolicy();
     std::printf("%d checks, %d failures\n", gChecks, gFailures);
     return gFailures == 0 ? 0 : 1;
 }

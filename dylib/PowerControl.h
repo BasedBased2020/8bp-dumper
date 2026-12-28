@@ -2,9 +2,11 @@
 #define EIGHTBALL_POWER_CONTROL_H
 
 #include <cmath>
+#include <cstdint>
 
-// R2 power policy. Kept free of Objective-C so the same decisions can be
-// exercised on the host. The game stores normalized power in VisualCue+0x3f0.
+// R2 guard policy. Kept free of Objective-C so the same decisions can be
+// exercised on the host. The game stores normalized power in VisualCue+0x3f0
+// and recomputes it in -[VisualCue setPower:] with a pointer to binary64.
 namespace eightball_power_v8 {
 
 static const int kMinTargetPercent = 35;
@@ -110,6 +112,41 @@ inline HeldObservation EvaluateCommitted(bool active, double observed, double re
 inline bool IsHeldObservation(HeldObservation observation) {
     return observation == HeldObservation::ActiveStillRequested ||
            observation == HeldObservation::ReleasedStillRequested;
+}
+
+// v8.2 guard. After the initial target store, the game's own -setPower: calls
+// for this exact VisualCue are redirected to the selected target. Pass-through
+// is the default for every other object, every other value and every trial
+// that has not reached its guarded commit.
+enum class GuardCallDecision {
+    PassThrough,
+    UseRequestedTarget,
+};
+
+inline GuardCallDecision DecideGuardedSetPower(bool engaged,
+                                                bool sameCue,
+                                                bool targetValid) {
+    return engaged && sameCue && targetValid ? GuardCallDecision::UseRequestedTarget
+                                             : GuardCallDecision::PassThrough;
+}
+
+inline bool IncomingDiffersFromTarget(const double *incomingBits,
+                                      uint64_t targetBits) {
+    if (!incomingBits) return true;
+    uint64_t observedBits = 0;
+    static_assert(sizeof(observedBits) == sizeof(*incomingBits), "binary64 expected");
+    __builtin_memcpy(&observedBits, incomingBits, sizeof(observedBits));
+    return observedBits != targetBits;
+}
+
+// The hook stays engaged only while the trial still owns the selected value.
+// Master-off, an observed bypass, launch and timeout all release it.
+inline bool ShouldDisengageGuard(bool currentlyEngaged,
+                                 bool masterEnabled,
+                                 bool trustedCommit,
+                                 bool bypassObserved) {
+    return currentlyEngaged &&
+           (!masterEnabled || !trustedCommit || bypassObserved);
 }
 
 }  // namespace eightball_power_v8
