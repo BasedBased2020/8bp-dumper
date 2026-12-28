@@ -19,6 +19,7 @@ xcrun --sdk iphoneos clang++ \
   TableAnalysisOverlay.mm \
   -framework Foundation \
   -framework UIKit \
+  -framework CoreGraphics \
   -install_name @executable_path/Frameworks/EightBallOffsetDump.dylib \
   -o EightBallOffsetDump.dylib
 
