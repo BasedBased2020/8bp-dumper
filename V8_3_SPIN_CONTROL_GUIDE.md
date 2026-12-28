@@ -146,4 +146,23 @@ Host R3 checks compile `dylib/tests/spin_control_test.cpp` with `-std=c++11 -Wal
 
 The local Windows cross-check used LLVM clang and g++ with the same strict host flags: **118 R3 checks passed** in each build. The actual Apple SDK compile, earlier 102 aim and 166 power host checks, artifact sizes and SHA-256 values are recorded from the completed GitHub Actions run below.
 
-<!-- BUILD_EVIDENCE -->
+### Final build evidence
+
+Final source commit: `76ab1ee0a96f8839345dadec3acbf81801e6cca0` (the first implementation commit `0d3da66` also compiled, but is superseded by the count/clarity and documentation changes in the final commit).
+
+| Item | Measured result |
+|---|---|
+| GitHub Actions run | [52242161641](https://github.com/BasedBased2020/8bp-dumper/actions/runs/52242161641), run number 25, job `161553897955`, conclusion `success` |
+| Toolchain | Xcode 16.4, build 16F6; iPhoneOS 18.5 SDK; target arm64 |
+| Host aim checks | **102 checks, 0 failures** |
+| Host R2 guard checks | **166 checks, 0 failures** |
+| Host R3 guard checks | **118 checks passed** |
+| Dylib | 323,024 bytes, Mach-O 64-bit arm64 `MH_DYLIB`; SHA-256 `b175eaadef6b046238428eba33cccef5a9b2c37f590eb3a081dd1c1ed8b5d599` |
+| libloader shim | 51,440 bytes; SHA-256 `94fe8ead493c7615df16c3c5ea7160ef9b715e434a43382414e5c6779ba38940` (unchanged) |
+| CI artifact | `EightBallDynamicProbeV8_3`, artifact id `18027533388`, zip 96,545 bytes; SHA-256 `99525f77b42f6ce60cce933965d386f45c6e5ce798c092c4ff1406962a37e32d` |
+| CI logs archive | 12,570 bytes; SHA-256 `5c8fe95107fbb10a1438a5dbf228a662f4336b17e1e60d49b72cbccbe05b0ba2` |
+| Unsigned IPA | 100,402,930 bytes; SHA-256 `81a9703969ae20dd545975082d590f79e640853c1328d18d68d826bb7f2cd55b` |
+
+The IPA is outside the git repository at `8bp_build/patched/8BallPool_56.36.1_DynamicProbeV8_3_0_GuardedSpin_UNSIGNED.ipa`. It was built from the verified v8.2.0 unsigned IPA (`00ffb733…4385c`) by replacing only `Payload/pool.app/Frameworks/EightBallOffsetDump.dylib` with the final CI artifact's dylib. Independent post-package audit re-read both archives: ZIP CRC test `ok`, 3,542 entries, 3,541 unchanged entries have identical decompressed content and identical ZIP metadata (CRC, sizes, compression, dates, permissions/attributes, flags, comments/extras), and the replacement entry keeps the original packaging metadata and mode `100755`. Embedded dylib equals the CI artifact byte-for-byte; old dylib SHA-256 was `6adba58d…f27`. The new dylib is **not signed for device installation**. Detailed audit: `8bp_build/artifact_v8_3_0_guarded_spin/independent_audit.json`.
+
+CI compiled both Objective-C++/C sources for iPhoneOS and produced the arm64 library, ran all three pure host suites, and uploaded the artifact. These facts validate compilation, linkage and host policy only. No CI step or local test ran the hook on iOS, so there is no R3 device result to report.
