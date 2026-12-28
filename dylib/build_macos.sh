@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build v8.8.0 Engineered Guidelines: the same one opt-in read-only switch now keeps its last valid pre-shot paths, enlarged ball-coloured endpoint markers and legal/illegal predicted pocket rings pinned through release, motion and the opponent turn. Filled solids 1-8/cue and outline-only stripes 9-15 keep their identity colours. Observed trails and live motion forecast still join during motion. R3 spin/English, R2 power, retained v7 aim, R4F calibration and all game-write protections are unchanged.
+# Build v8.8.1 Engineered Guidelines: the same one opt-in read-only switch uses a measured impulsive cushion spin response and shows only the forecast for the current aiming state. Aim or power changes replace it; release, motion, turns, invalid input and switch-off clear it. Enlarged identity-coloured endpoint markers and legal/illegal pocket rings are unchanged. R3 spin/English, R2 power, retained v7 aim, R4F calibration and all game-write protections are unchanged.
 # Needs macOS + Xcode command-line tools. No Theos required.
 set -euo pipefail
 cd "$(dirname "$0")"

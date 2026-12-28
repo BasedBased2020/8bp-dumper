@@ -104,6 +104,12 @@ static void TestLaunchRelationAndConstants() {
     }
     CHECK(kGuidelineSlideDecel == 193.0 && kGuidelineRollDecel == 10.9);
     CHECK(kGuidelineBallRestitution == 0.97);
+    CHECK(kGuidelineCushionNormal == 0.79);
+    CHECK(kGuidelineCushionTangentGain == 0.166);
+    CHECK(kGuidelineCushionFriction == 0.09);
+    CHECK(kGuidelineCushionRollInertia == 6.0);
+    CHECK(kGuidelineCushionSpinCoupling == -0.533);
+    CHECK(kGuidelineCushionSpinRetention == 0.958);
     CHECK(kGuidelineSlideDecel > kGuidelineRollDecel);
     CHECK(kGuidelineMaxSteps == 36000 && kGuidelineHorizon == 15.0);
     CHECK(std::string(GuidelineOutcomeName(kGuidelineResting)) == "resting");
@@ -526,7 +532,7 @@ static void TestEightBecomesLegalOnlyAfterGroupCleared() {
     CHECK(f.legalPocketCandidateCount == 0 && f.illegalPocketCandidateCount == 0);
 }
 
-static void TestPinSurvivesInvalidAimingAndAcceptsOnlyValidReplacement() {
+static void TestForecastRepresentsOnlyCurrentAim() {
     Snapshot s = Empty();
     AddBall(s, 0, -60.0, 0.0);
     AddBall(s, 1, 80.0, 0.0);
@@ -534,42 +540,114 @@ static void TestPinSurvivesInvalidAimingAndAcceptsOnlyValidReplacement() {
     PreShotForecast first = Predict(a, 0.0, 0.20);
     CHECK(first.valid);
     AnnotateGuidelinePocketZones(&first, a.geometry, kGuidelineGroupOpenOrUnassigned);
-    PreShotForecast pin;
-    std::memset(&pin, 0xA5, sizeof(pin));
-    CHECK(CommitValidGuidelineForecast(&pin, &first));
-    CHECK(std::memcmp(&pin, &first, sizeof(pin)) == 0);
-    const PreShotForecast held = pin;
+    PreShotForecast display;
+    std::memset(&display, 0xA5, sizeof(display));
+    CHECK(CommitValidGuidelineForecast(&display, &first));
+    CHECK(std::memcmp(&display, &first, sizeof(display)) == 0);
+    const PreShotForecast firstCopy = display;
+    PreShotForecast cleared = {};
 
-    // Release, opponent turn and hold stop producing candidates; they do not
-    // call the pin's clear path. A rejected aiming candidate is also harmless.
+    // A rejected candidate cannot leave the earlier aim, endpoints, markers or
+    // pocket rings on screen. It replaces the display with the cleared value.
     Analysis broken = a;
     broken.tracks[0].moving = true;
     PreShotForecast rejected = Predict(broken, 0.4, 0.60);
     CHECK(!rejected.valid);
-    CHECK(!CommitValidGuidelineForecast(&pin, &rejected));
-    CHECK(std::memcmp(&pin, &held, sizeof(pin)) == 0);
+    CHECK(!CommitValidGuidelineForecast(&display, &rejected));
+    CHECK(std::memcmp(&display, &cleared, sizeof(display)) == 0);
+    CHECK(display.pathCount == 0 && display.pocketCandidateCount == 0);
+    CHECK(display.pocketZoneMask[0] == 0 && display.pocketZoneMask[1] == 0);
+    CHECK(!display.paths[0].hasPath && display.paths[0].pointCount == 0);
+
+    // A caller may hand over a stale or partly overwritten buffer. Only its
+    // validity decides whether it can be shown; a false one still clears all.
+    CHECK(CommitValidGuidelineForecast(&display, &first));
     rejected.valid = false;
     std::memset(&rejected.paths[0].end, 0x5A, 1);
     rejected.problems = 0xDEADBEEF;
     rejected.pathCount = 99;
-    CHECK(!CommitValidGuidelineForecast(&pin, &rejected));
-    CHECK(std::memcmp(&pin, &held, sizeof(pin)) == 0);
-    CHECK(!CommitValidGuidelineForecast(&pin, NULL));
-    CHECK(!CommitValidGuidelineForecast(NULL, &first));
-    CHECK(std::memcmp(&pin, &held, sizeof(pin)) == 0);
+    CHECK(!CommitValidGuidelineForecast(&display, &rejected));
+    CHECK(std::memcmp(&display, &cleared, sizeof(display)) == 0);
 
-    // A later valid aiming snapshot replaces the pin atomically.
+    // Release, motion, hold and turn end supply no candidate. No old frame
+    // survives that notification and can reappear later.
+    CHECK(CommitValidGuidelineForecast(&display, &first));
+    CHECK(!CommitValidGuidelineForecast(&display, NULL));
+    CHECK(std::memcmp(&display, &cleared, sizeof(display)) == 0);
+    CHECK(!CommitValidGuidelineForecast(NULL, &first));
+
+    // Every valid aim replaces the previous one whole, including ownership.
     PreShotForecast second = Predict(a, 0.12, 0.20);
     CHECK(second.valid && second.aimRadians != first.aimRadians);
     AnnotateGuidelinePocketZones(&second, a.geometry, kGuidelineGroupSolids);
-    CHECK(CommitValidGuidelineForecast(&pin, &second));
-    CHECK(std::memcmp(&pin, &second, sizeof(pin)) == 0);
-    CHECK(std::memcmp(&pin, &held, sizeof(pin)) != 0);
-    CHECK(pin.pocketZoneShooterGroup == kGuidelineGroupSolids);
-    CHECK(std::memcmp(&pin, &second, sizeof(pin)) == 0);
-    // Explicit off/reset lifetime is represented by clearing the owner.
-    std::memset(&pin, 0, sizeof(pin));
-    CHECK(!pin.valid && pin.pathCount == 0 && pin.pocketZoneShooterGroup == 0);
+    CHECK(CommitValidGuidelineForecast(&display, &first));
+    CHECK(std::memcmp(&display, &firstCopy, sizeof(display)) == 0);
+    CHECK(CommitValidGuidelineForecast(&display, &second));
+    CHECK(std::memcmp(&display, &second, sizeof(display)) == 0);
+    CHECK(std::memcmp(&display, &firstCopy, sizeof(display)) != 0);
+    CHECK(display.aimRadians == 0.12 && display.power == 0.20);
+    CHECK(display.pocketZoneShooterGroup == kGuidelineGroupSolids);
+}
+
+// Frozen geometry and launch inputs from one held-out raw sample. This locks
+// the measured-rail spin response and its effect on the following ball-ball
+// contact. It is a regression corridor, not a claim that long cascades predict
+// the eventual pockets or that every shot follows this trace.
+static void TestMeasuredBankSpinCorridor() {
+    static const double pin[16][3] = {
+        {0, 118.821487778, -23.099222417},
+        {1, -106.462830478, -44.514565560},
+        {2, 84.776406011, -24.984486894},
+        {3, 51.602207156, -4.169989304},
+        {4, 38.813642116, -10.958566853},
+        {5, 48.061764424, 32.106742115},
+        {6, 31.743993391, 27.454190491},
+        {7, 91.838655377, -38.295711704},
+        {8, -23.380652769, 51.682488177},
+        {9, -24.573978583, -34.666849779},
+        {10, 44.450295087, -40.865867525},
+        {11, -121.283376968, -21.055848295},
+        {12, -93.986591423, 8.981939923},
+        {13, 89.426153071, 38.998448340},
+        {14, 82.556261089, -0.627166886},
+        {15, -40.784323647, 39.072960327},
+    };
+    Snapshot s = Empty(6242);
+    for (int n = 0; n < 16; n++) AddBall(s, (int)pin[n][0], pin[n][1], pin[n][2]);
+    const Analysis a = Analyze(s);
+    const PreShotForecast f = Predict(a, 2.864955476985, 1.0);
+    CHECK(f.valid && f.completed && !f.timedOut && f.problems == 0);
+    CHECK(f.onTableCount == 16 && f.pathCount == 16 && f.movingPathCount == 13);
+    const ForecastTrajectory &stripe = f.paths[3];
+    CHECK(stripe.hasPath && stripe.scope == kForecastScopeBallContact);
+    CHECK(stripe.railContacts == 4 && stripe.ballContacts == 4);
+    // (forecast seconds, x, y): launch contact, left-rail and top-rail spin
+    // responses, then the B3-B8-B5 contact sequence. Position tolerance covers
+    // only the four-decimal rounding of this frozen expected table.
+    static const double corridor[][3] = {
+        {0.095417, 51.6022, -4.1700},
+        {0.362083, -105.5864, 37.0659},
+        {0.393750, -123.1995, 41.7291},
+        {0.410417, -115.8732, 43.7572},
+        {0.527083, -66.0230, 57.5108},
+        {0.546667, -57.9013, 59.6995},
+        {0.563333, -51.3475, 58.2184},
+        {0.616667, -30.6936, 53.6480},
+        {0.633333, -30.5046, 53.9269},
+    };
+    for (size_t k = 0; k < sizeof(corridor) / sizeof(corridor[0]); k++) {
+        int found = -1;
+        for (int i = 0; i < stripe.pointCount; i++) {
+            if (std::fabs(stripe.pointSeconds[i] - corridor[k][0]) < 6.0e-7) {
+                found = i;
+                break;
+            }
+        }
+        CHECK(found >= 0);
+        if (found < 0) continue;
+        CHECK(std::fabs(stripe.points[found].x - corridor[k][1]) < 0.002);
+        CHECK(std::fabs(stripe.points[found].y - corridor[k][2]) < 0.002);
+    }
 }
 
 static void TestRealPocketCandidateGetsWarningThroughAnnotation() {
@@ -608,7 +686,8 @@ int main() {
     TestOwnershipVocabulary();
     TestPocketZonesFollowShooterOwnership();
     TestEightBecomesLegalOnlyAfterGroupCleared();
-    TestPinSurvivesInvalidAimingAndAcceptsOnlyValidReplacement();
+    TestForecastRepresentsOnlyCurrentAim();
+    TestMeasuredBankSpinCorridor();
     TestRealPocketCandidateGetsWarningThroughAnnotation();
     if (gFailures != 0) {
         std::printf("engineered_guidelines_test: %d checks, %d failures\n", gChecks, gFailures);

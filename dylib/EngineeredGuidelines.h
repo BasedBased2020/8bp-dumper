@@ -14,9 +14,13 @@ enum GuidelineOutcome {
     kGuidelineLaunched = 6,
 };
 
-// Coefficients are fitted against the three supplied 56.36.1 traces. The fit
-// report and per-shot residuals live beside the build; these are empirical values,
-// not a claim that the game runs this integrator or that the fit is exact.
+// The rolling/sliding coefficients follow three supplied traces. The cushion
+// impulse coefficients below were fitted to 58 measured rail impacts across
+// those traces and a fourth supplied trace; the multi-ball rollout was then
+// checked, not fitted, on one held-out shot from that fourth trace. These are
+// empirical values: the game need not run this integrator and the fit is not
+// exact. In particular, a grazing ball-ball impact can amplify a small path
+// error into a different downstream course and different eventual pockets.
 #ifndef EIGHTBALL_EG_LAUNCH_SCALE
 #define EIGHTBALL_EG_LAUNCH_SCALE 663.06
 #endif
@@ -38,14 +42,20 @@ enum GuidelineOutcome {
 #ifndef EIGHTBALL_EG_CUSHION_NORMAL
 #define EIGHTBALL_EG_CUSHION_NORMAL 0.79
 #endif
-#ifndef EIGHTBALL_EG_CUSHION_TANGENT
-#define EIGHTBALL_EG_CUSHION_TANGENT 0.84
+#ifndef EIGHTBALL_EG_CUSHION_TANGENT_GAIN
+#define EIGHTBALL_EG_CUSHION_TANGENT_GAIN 0.166
 #endif
-#ifndef EIGHTBALL_EG_CUSHION_SPIN_NORMAL
-#define EIGHTBALL_EG_CUSHION_SPIN_NORMAL 0.35
+#ifndef EIGHTBALL_EG_CUSHION_FRICTION
+#define EIGHTBALL_EG_CUSHION_FRICTION 0.09
 #endif
-#ifndef EIGHTBALL_EG_CUSHION_SPIN_TANGENT
-#define EIGHTBALL_EG_CUSHION_SPIN_TANGENT 0.95
+#ifndef EIGHTBALL_EG_CUSHION_ROLL_INERTIA
+#define EIGHTBALL_EG_CUSHION_ROLL_INERTIA 6.0
+#endif
+#ifndef EIGHTBALL_EG_CUSHION_SPIN_COUPLING
+#define EIGHTBALL_EG_CUSHION_SPIN_COUPLING -0.533
+#endif
+#ifndef EIGHTBALL_EG_CUSHION_SPIN_RETENTION
+#define EIGHTBALL_EG_CUSHION_SPIN_RETENTION 0.958
 #endif
 #ifndef EIGHTBALL_EG_POCKET_RADIUS
 #define EIGHTBALL_EG_POCKET_RADIUS 8.5
@@ -66,9 +76,11 @@ static const double kGuidelineRollDecel = EIGHTBALL_EG_ROLL_DECEL;
 static const double kGuidelineSpinTransfer = EIGHTBALL_EG_SPIN_TRANSFER;
 static const double kGuidelineBallRestitution = EIGHTBALL_EG_BALL_RESTITUTION;
 static const double kGuidelineCushionNormal = EIGHTBALL_EG_CUSHION_NORMAL;
-static const double kGuidelineCushionTangent = EIGHTBALL_EG_CUSHION_TANGENT;
-static const double kGuidelineCushionSpinNormal = EIGHTBALL_EG_CUSHION_SPIN_NORMAL;
-static const double kGuidelineCushionSpinTangent = EIGHTBALL_EG_CUSHION_SPIN_TANGENT;
+static const double kGuidelineCushionTangentGain = EIGHTBALL_EG_CUSHION_TANGENT_GAIN;
+static const double kGuidelineCushionFriction = EIGHTBALL_EG_CUSHION_FRICTION;
+static const double kGuidelineCushionRollInertia = EIGHTBALL_EG_CUSHION_ROLL_INERTIA;
+static const double kGuidelineCushionSpinCoupling = EIGHTBALL_EG_CUSHION_SPIN_COUPLING;
+static const double kGuidelineCushionSpinRetention = EIGHTBALL_EG_CUSHION_SPIN_RETENTION;
 static const double kGuidelinePocketRadius = EIGHTBALL_EG_POCKET_RADIUS;
 static const double kGuidelineInitialSurfaceSpeed = EIGHTBALL_EG_INITIAL_SURFACE_SPEED;
 static const double kGuidelineMaxLaunchSpeed = EIGHTBALL_EG_MAX_LAUNCH_SPEED;
@@ -291,6 +303,10 @@ inline void PredictEngineeredGuidelines(const Analysis &analysis,
     int steps = 0;
     double elapsed = 0.0;
     const double dt = kForecastStepSeconds;
+    // Vertical-axis spin does not drive table contact, but a cushion's tangent
+    // impulse generates it and its next impact reads it back. Measured rails
+    // couple translation and sidespin with the opposite sign on facing rails.
+    double sidespin[kMaxBalls] = {};
     bool anyMoving = true;
     while (anyMoving && steps < kGuidelineMaxSteps) {
         anyMoving = false;
@@ -424,19 +440,39 @@ inline void PredictEngineeredGuidelines(const Analysis &analysis,
             }
             bool hit = false;
             if (b.p.x < lowX - 1.0e-9 || b.p.x > highX + 1.0e-9) {
-                b.p.x = b.p.x < lowX ? lowX : highX;
-                b.v.x = -kGuidelineCushionNormal * b.v.x;
-                b.v.y *= kGuidelineCushionTangent;
-                b.s.x *= kGuidelineCushionSpinNormal;
-                b.s.y *= kGuidelineCushionSpinTangent;
+                const bool low = b.p.x < lowX;
+                const double incomingX = b.v.x;
+                const double incomingY = b.v.y;
+                // Friction impulse is bounded by the normal impulse. It
+                // reverses the contact slip only while the cone permits it.
+                const double orientation = low ? -1.0 : 1.0;
+                const double slip = incomingY + orientation * b.radius * sidespin[i];
+                const double limit = kGuidelineCushionFriction * (1.0 + kGuidelineCushionNormal) * std::fabs(incomingX);
+                double impulse = -kGuidelineCushionTangentGain * slip;
+                if (impulse > limit) impulse = limit;
+                if (impulse < -limit) impulse = -limit;
+                b.p.x = low ? lowX : highX;
+                b.v.x = -kGuidelineCushionNormal * incomingX;
+                b.v.y = incomingY + impulse;
+                sidespin[i] += orientation * (kGuidelineCushionRollInertia / b.radius) * impulse;
+                b.s.x = kGuidelineCushionSpinCoupling * incomingX + kGuidelineCushionSpinRetention * b.s.x;
                 hit = true;
             }
             if (b.p.y < lowY - 1.0e-9 || b.p.y > highY + 1.0e-9) {
-                b.p.y = b.p.y < lowY ? lowY : highY;
-                b.v.y = -kGuidelineCushionNormal * b.v.y;
-                b.v.x *= kGuidelineCushionTangent;
-                b.s.y *= kGuidelineCushionSpinNormal;
-                b.s.x *= kGuidelineCushionSpinTangent;
+                const bool low = b.p.y < lowY;
+                const double incomingY = b.v.y;
+                const double incomingX = b.v.x;
+                const double orientation = low ? 1.0 : -1.0;
+                const double slip = incomingX + orientation * b.radius * sidespin[i];
+                const double limit = kGuidelineCushionFriction * (1.0 + kGuidelineCushionNormal) * std::fabs(incomingY);
+                double impulse = -kGuidelineCushionTangentGain * slip;
+                if (impulse > limit) impulse = limit;
+                if (impulse < -limit) impulse = -limit;
+                b.p.y = low ? lowY : highY;
+                b.v.y = -kGuidelineCushionNormal * incomingY;
+                b.v.x = incomingX + impulse;
+                sidespin[i] += orientation * (kGuidelineCushionRollInertia / b.radius) * impulse;
+                b.s.y = kGuidelineCushionSpinCoupling * incomingY + kGuidelineCushionSpinRetention * b.s.y;
                 hit = true;
             }
             if (hit) {
@@ -640,13 +676,19 @@ inline const char *GuidelinePocketZoneName(int bits) {
     }
 }
 
-// The displayed pre-shot snapshot is a pin, not scratch storage. A rejected
-// aiming candidate must leave the previous valid snapshot byte-for-byte
-// intact; only a valid candidate atomically replaces it. The caller owns the
-// lifetime: switch off and session reset explicitly clear the pin instead.
-inline bool CommitValidGuidelineForecast(PreShotForecast *pin, const PreShotForecast *candidate) {
-    if (!pin || !candidate || !candidate->valid) return false;
-    std::memcpy(pin, candidate, sizeof(*pin));
+// Replace the displayed forecast as one value. A valid candidate is published
+// whole; a rejected or unavailable candidate clears the old display whole.
+// There is deliberately no retention path: geometry from a previous aim,
+// power or shot must never be drawn as the forecast for the current one.
+// The caller passes null when aiming is not active and the snapshot is no
+// longer a usable representation of the table.
+inline bool CommitValidGuidelineForecast(PreShotForecast *display, const PreShotForecast *candidate) {
+    if (!display) return false;
+    if (!candidate || !candidate->valid) {
+        std::memset(display, 0, sizeof(*display));
+        return false;
+    }
+    std::memcpy(display, candidate, sizeof(*display));
     return true;
 }
 

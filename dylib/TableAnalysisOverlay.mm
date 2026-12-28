@@ -264,8 +264,9 @@ static NSMutableDictionary *R4SummaryFields(const eightball_r4::Analysis &a,
         @"guidelinesSimulatedSeconds": @(pre.simulatedSeconds),
         @"guidelinesSteps": @(pre.steps),
         @"guidelinesPaths": guidelinePaths,
-        @"guidelinesPersistentAcrossReleaseAndTurnChange": @YES,
-        @"guidelinesPinnedFromSampleNo": @(pre.sampleNo),
+        @"guidelinesPersistentAcrossReleaseAndTurnChange": @NO,
+        @"guidelinesShownOnlyForCurrentAim": @YES,
+        @"guidelinesInputSampleNo": @(pre.sampleNo),
         @"guidelinesRulesEvaluated": @(pre.pocketZoneRulesEvaluated),
         @"guidelinesShooterGroup": [NSString stringWithUTF8String:eightball_r4::GuidelineGroupName(
             pre.pocketZoneShooterGroup)],
@@ -274,7 +275,7 @@ static NSMutableDictionary *R4SummaryFields(const eightball_r4::Analysis &a,
         @"guidelinesLegalPocketCandidateCount": @(pre.legalPocketCandidateCount),
         @"guidelinesIllegalPocketCandidateCount": @(pre.illegalPocketCandidateCount),
         @"guidelinesPocketZones": pocketZones,
-        @"guidelinesQualitativeScope": @"deterministic approximate rollout; not a calibrated probability or guarantee",
+        @"guidelinesQualitativeScope": @"deterministic approximate rollout; long multi-ball cascades are sensitive to small input errors; not a calibrated probability or guarantee",
     } mutableCopy];
 }
 
@@ -644,12 +645,9 @@ static BOOL R4DrawPocketZone(CGContextRef context, int pocketIndex,
             R4DrawEndpointMarker(context, p.number, p.end);
         }
     }
-    }
 
-    // The last valid pre-shot rollout is pinned. Release, motion and the
-    // opponent's turn do not erase it; a newer valid aiming rollout replaces
-    // it atomically. Only switching Engineered Guidelines off (or resetting
-    // its session state) clears the pin.
+    // An aiming-only layer. The producer clears _guidelines on release,
+    // motion, hold and turn end, so this block never paints an earlier shot.
     if (_forecastEnabled && _guidelines.valid) {
         for (int n = 0; n < eightball_r4::kMaxBalls; n++) {
             const eightball_r4::ForecastTrajectory &p = _guidelines.paths[n];
@@ -670,6 +668,7 @@ static BOOL R4DrawPocketZone(CGContextRef context, int pocketIndex,
         for (int pocket = 0; pocket < eightball_r4::kMaxPockets; pocket++) {
             R4DrawPocketZone(context, pocket, _guidelines);
         }
+    }
     }
 }
 
@@ -1049,7 +1048,7 @@ void EightBallR4Configure(NSString *directory, NSString *stamp, uint64_t session
             @"pocketCaptureRadius": @(eightball_r4::kForecastPocketCaptureRadius),
         },
         @"predictionCalibration": @"one_56.36.1_device_trace_offline_only; experimental_short_horizon_not_calibrated_probabilities",
-        @"guidelinesCalibration": @"three_56.36.1_traces_offline_fit_and_backtest_only; approximate_not_device_verified_precision_or_probability",
+        @"guidelinesCalibration": @"cushion_impulse_fitted_on_four_56.36.1_traces_offline; held_out_multiball_rollout_still_inaccurate; not_device_verified_precision_or_probability",
         @"guidelinesEnabledByDefault": @NO,
         @"guidelinesLaunchSpeedFormula": @"663.06*(1-sqrt(1-power))",
         @"guidelinesCoefficients": @{
@@ -1058,14 +1057,18 @@ void EightBallR4Configure(NSString *directory, NSString *stamp, uint64_t session
             @"rollingDeceleration": @(eightball_r4::kGuidelineRollDecel),
             @"spinTransfer": @(eightball_r4::kGuidelineSpinTransfer),
             @"cushionNormalRestitution": @(eightball_r4::kGuidelineCushionNormal),
-            @"cushionTangentRetention": @(eightball_r4::kGuidelineCushionTangent),
-            @"cushionSpinNormalRetention": @(eightball_r4::kGuidelineCushionSpinNormal),
-            @"cushionSpinTangentRetention": @(eightball_r4::kGuidelineCushionSpinTangent),
+            @"cushionTangentGain": @(eightball_r4::kGuidelineCushionTangentGain),
+            @"cushionFriction": @(eightball_r4::kGuidelineCushionFriction),
+            @"cushionRollInertia": @(eightball_r4::kGuidelineCushionRollInertia),
+            @"cushionSidespinCoupling": @(eightball_r4::kGuidelineCushionSpinCoupling),
+            @"cushionSidespinRetention": @(eightball_r4::kGuidelineCushionSpinRetention),
             @"pocketCaptureRadius": @(eightball_r4::kGuidelinePocketRadius),
             @"initialSurfaceSpeed": @(eightball_r4::kGuidelineInitialSurfaceSpeed),
+            @"initialSidespin": @0.0,
         },
         @"guidelinesRefreshEveryEnabledSamples": @(kR4ForecastRefreshSamples),
-        @"guidelinesInputPolicy": @"normal game mode, settled on-table tracks, no transitions, aiming power held; current sampled guide angle and cue power; zero game writes; only a valid rollout replaces the pin",
+        @"guidelinesRefreshOnInputChange": @YES,
+        @"guidelinesInputPolicy": @"normal game mode, settled on-table tracks, no transitions, aiming power held; current sampled guide angle and cue power; zero game writes; every aim or power change triggers a new rollout immediately",
         @"guidelineOutcomes": @[@"resting", @"stop", @"pocket_candidate", @"time_limit", @"rail_unresolved"],
         @"guidelineMarkerPolicy": @{
             @"cue0": @"filled", @"solids1to8": @"filled", @"stripes9to15": @"outline_only",
@@ -1075,7 +1078,7 @@ void EightBallR4Configure(NSString *directory, NSString *stamp, uint64_t session
             @"outlineStrokePoints": @(eightball_r4::kGuidelineEndpointOutlineStrokePoints),
             @"identityOwnershipIndependent": @YES,
         },
-        @"guidelinesPersistencePolicy": @"last valid pre-shot snapshot is pinned: release, observed motion, opponent turn and analyzer hold do not erase its paths, endpoint markers or pocket zones; a newer valid aiming rollout replaces it atomically; only switch off or session reset clears it",
+        @"guidelinesPersistencePolicy": @"current-aim only: no retention across power or aim changes, release, observed motion, analyzer hold, turn end, switch off or reset; rejected candidate clears the display; while settled and aiming, unchanged inputs refresh periodically",
         @"guidelinePocketZonePolicy": @{
             @"green": @"predicted legal object-ball pocket candidate",
             @"red": @"predicted illegal ball or cue-ball scratch pocket candidate",
@@ -1088,19 +1091,19 @@ void EightBallR4Configure(NSString *directory, NSString *stamp, uint64_t session
             @"assignedSolids": @"solids 1-7 legal; stripes and eight illegal until all seven solids are off table; cue scratch illegal",
             @"assignedStripes": @"stripes 9-15 legal; solids and eight illegal until all seven stripes are off table; cue scratch illegal",
             @"shooterSelection": @"hasEnteredPlayerTurn nonzero uses playerClassificationBackup; zero uses opponentClassificationBackup; only sampled values 1 and 2 map to solids/stripes, other values are open_or_unassigned",
-            @"scope": @"sampled six-pocket capture candidates from the pinned approximate rollout, not a probability or guarantee; eight legality uses table state at rollout start",
+            @"scope": @"sampled six-pocket capture candidates from the current approximate rollout, not a probability or guarantee; eight legality uses table state at rollout start",
         },
         @"renderPolicy": @"full_screen_transparent_overlay_on_the_game_table; sampled_physics_projected_through_current_ball_visual_layout_then_CCNode_parent_to_surface_bounds_then_UIKit_view_coordinate_conversion; no_floating_self_scaled_map",
         @"renderObserved": @"recent observed trail points only; segments broken by the existing analyzer on gaps and resets",
-        @"renderForecast": @"single-switch output: pinned pre-shot all-ball paths, enlarged ball-coloured endpoint markers and legal/illegal predicted pocket rings stay visible while aiming, during release/motion and on the opponent turn; observed trails and live motion forecast are added during motion; no probability labels",
+        @"renderForecast": @"single-switch output: current pre-shot all-ball paths, enlarged ball-coloured endpoint markers and legal/illegal predicted pocket rings only while the sampled cue is held and aiming at rest; released/motion/hold states show only observed trails and the separate live motion forecast; nothing from an ended aim is retained; no probability labels",
         @"renderMeasuredTrailsAndForecastsControlledBy": @"Engineered Guidelines",
         @"renderLineStyles": @{@"cue0": @"solid", @"solids1to7": @"solid", @"eight8": @"solid", @"stripes9to15": @"dashed"},
         @"renderPalette": @{@"cue0": @"0xf4f4ec", @"solidsAndStripes": @[@"0xf2c94c", @"0x3478e5", @"0xe5484d", @"0x9652d1", @"0xf08b32", @"0x2fa35b", @"0x9a3344"], @"eight8": @"0x121820"},
         @"renderProjectionSource": @"sampled Ball+0x18 visualBall; Ball+0x08 rendered origin; visualBall position +0x298; visualBall parent +0x2e0; parent convertToWindowSpace: gives render-surface bounds points; UIKit live CCGLView_MCPlatform UIView converts surface-to-window then overlay-window-to-view",
-        @"renderProjectionRefresh": @"every enabled sample; invalid or degenerate conversion suppresses drawing until the projection is valid again; the pinned pre-shot data itself is retained",
-        @"onInvalidSnapshot": @"clear live trails and live forecast; retain the last valid pinned pre-shot snapshot; never reuse stale live tracks",
-        @"onInvalidGeometry": @"clear live trails and live forecast; retain the pinned pre-shot snapshot and accept no new rollout until geometry is valid again",
-        @"forecastFreshness": @"a valid pre-shot rollout replaces the pin at 10 Hz while settled and aiming, including the opponent's sampled aiming; release, motion, hold and turn changes retain the pin; switching Engineered Guidelines off or resetting the session clears it",
+        @"renderProjectionRefresh": @"every enabled sample; invalid or degenerate conversion suppresses drawing; no pre-shot forecast survives to reappear when the projection returns",
+        @"onInvalidSnapshot": @"clear live trails, live forecast and pre-shot forecast including endpoints and pocket zones; never reuse stale tracks or earlier aiming geometry",
+        @"onInvalidGeometry": @"clear live trails, live forecast and pre-shot forecast; accept no new rollout until geometry is valid again",
+        @"forecastFreshness": @"a valid pre-shot rollout is recomputed immediately on every sampled aim or power change and periodically at 10 Hz while those inputs are unchanged, including opponent aiming; release, motion, hold, turn end, invalid input, switch off or reset clears paths, endpoints and pocket zones; no stale frame is displayed",
     });
 }
 
@@ -1175,14 +1178,10 @@ NSString *EightBallR4StatusLine(void) {
         return @"Engineered Guidelines WAITING - enabled; no sample yet.";
     }
     if (!a.snapshotValid) {
-        return gR4Guidelines.valid
-            ? @"Engineered Guidelines HOLD - invalid snapshot rejected. Live trails cleared; pinned pre-shot paths retained."
-            : @"Engineered Guidelines HOLD - invalid snapshot rejected. Live trails cleared; no pinned pre-shot paths yet.";
+        return @"Engineered Guidelines HOLD - invalid snapshot rejected. Live trails, pre-shot paths and markers cleared.";
     }
     if (!a.geometryValid) {
-        return gR4Guidelines.valid
-            ? [NSString stringWithFormat:@"Engineered Guidelines HOLD - table geometry unavailable. Live trails cleared; pinned pre-shot paths retained; %d balls sampled.", a.trackedBallCount]
-            : [NSString stringWithFormat:@"Engineered Guidelines HOLD - table geometry unavailable. Live trails cleared; no pinned pre-shot paths yet; %d balls sampled.", a.trackedBallCount];
+        return [NSString stringWithFormat:@"Engineered Guidelines HOLD - table geometry unavailable. Live trails, pre-shot paths and markers cleared; %d balls sampled.", a.trackedBallCount];
     }
     NSMutableArray<NSString *> *parts = [NSMutableArray array];
     [parts addObject:[NSString stringWithFormat:@"%d on table", a.trackedBallCount]];
@@ -1196,7 +1195,7 @@ NSString *EightBallR4StatusLine(void) {
         if (a.tracks[n].onTable && a.tracks[n].outsideBounds) outside++;
     }
     if (outside > 0) {
-        return [NSString stringWithFormat:@"Engineered Guidelines HOLD - %@; %d outside playing area. New prediction withheld; pinned pre-shot paths retained.", body, outside];
+        return [NSString stringWithFormat:@"Engineered Guidelines HOLD - %@; %d outside playing area. Forecast withheld and pre-shot paths cleared.", body, outside];
     }
     if (!gR4SurfaceProjection.valid) {
         return [NSString stringWithFormat:@"Engineered Guidelines HOLD - %@. On-table projection unavailable (mask %u); nothing drawn on the table.",
@@ -1205,16 +1204,12 @@ NSString *EightBallR4StatusLine(void) {
     if (a.movingBallCount > 0) {
         const eightball_r4::TrajectoryForecast &f = gR4Forecast;
         if (!f.valid) {
-            return gR4Guidelines.valid
-                ? [NSString stringWithFormat:@"Engineered Guidelines LIVE - %@. Observed trails shown; live forecast unavailable (mask %u); pinned pre-shot paths retained.", body, f.problems]
-                : [NSString stringWithFormat:@"Engineered Guidelines LIVE - %@. Observed trails shown; live forecast unavailable (mask %u); no pinned pre-shot paths yet.", body, f.problems];
+            return [NSString stringWithFormat:@"Engineered Guidelines LIVE - %@. Observed trails shown; live forecast unavailable (mask %u). Pre-shot paths cleared.", body, f.problems];
         }
-        return gR4Guidelines.valid
-            ? [NSString stringWithFormat:@"Engineered Guidelines LIVE - %@. Observed trails and live forecast: %d paths, %d pocket candidate(s), %d unresolved; pinned pre-shot paths retained.", body, f.pathCount, f.pocketCandidateCount, f.unresolvedCount]
-            : [NSString stringWithFormat:@"Engineered Guidelines LIVE - %@. Observed trails and live forecast: %d paths, %d pocket candidate(s), %d unresolved.", body, f.pathCount, f.pocketCandidateCount, f.unresolvedCount];
+        return [NSString stringWithFormat:@"Engineered Guidelines LIVE - %@. Observed trails and live forecast only: %d paths, %d pocket candidate(s), %d unresolved.", body, f.pathCount, f.pocketCandidateCount, f.unresolvedCount];
     }
     if (gR4Guidelines.valid) {
-        return [NSString stringWithFormat:@"Engineered Guidelines AIM - %@. Pre-shot prediction pinned: %d paths, %d pocket candidate(s), %d unresolved. Approximate estimates; rings mark predicted legal/illegal pocket candidates.",
+        return [NSString stringWithFormat:@"Engineered Guidelines AIM - %@. Current pre-shot estimate: %d paths, %d pocket candidate(s), %d unresolved. Approximate: long multi-ball paths can be unreliable; rings mark predicted legal/illegal pocket candidates.",
                 body, gR4Guidelines.pathCount, gR4Guidelines.pocketCandidateCount, gR4Guidelines.unresolvedCount];
     }
     return [NSString stringWithFormat:@"Engineered Guidelines READY - %@. Pre-shot paths appear while aiming with the cue held at rest; withheld unless the sampled table state is valid and settled.", body];
@@ -1259,6 +1254,10 @@ void EightBallR4ProcessRecord(const ProbeRecord &rec) {
     }
     const BOOL accepted = gR4Analyzer.Ingest(snapshot);
     const eightball_r4::Analysis &a = gR4Analyzer.analysis();
+    // Refresh first so the pre-shot layer is gated by this sample's
+    // projection. A projection failure clears the forecast rather than letting
+    // an earlier frame reappear when the projection returns.
+    R4RefreshSurfaceProjection(rec);
 
     // Pure forecast from the just-ingested snapshot. Never reuse a path across
     // stop, invalid data, overlay disable or a prediction-toggle reset.
@@ -1285,41 +1284,46 @@ void EightBallR4ProcessRecord(const ProbeRecord &rec) {
         gR4ForecastWasActive = NO;
     }
     // Engineered Guidelines: while the normal-game cue is held at rest, roll
-    // every on-table ball forward from the sampled aim and power. Rollouts go
-    // to a scratch candidate. Only a valid candidate replaces the displayed
-    // pin, atomically and with the current shooter's ownership annotation.
-    // Release, motion, opponent turns and rejected snapshots retain the pin.
+    // every on-table ball forward from the sampled aim and power. The display
+    // is one current aim, never a history: every input change and every
+    // rejection replaces it whole, and leaving aiming clears it whole.
     if (gR4PredictionEnabled) {
         const BOOL inputReady = a.snapshotValid && a.geometryValid &&
             (a.warnings & eightball_r4::kWarningBallOutsidePlayingArea) == 0;
-        const BOOL aiming = inputReady && std::fabs(rec.game.gameMode - 7.0) < 0.01 &&
+        const BOOL aiming = inputReady && gR4SurfaceProjection.valid &&
+            std::fabs(rec.game.gameMode - 7.0) < 0.01 &&
             rec.cue.aimEnabled != 0 && std::fabs(rec.cue.powerMode - 1.0) < 0.01;
         const BOOL settled = inputReady && a.movingBallCount == 0 &&
             a.transitionalCount == 0 && a.trackedBallCount > 0;
         if (!aiming || !settled) {
+            eightball_r4::CommitValidGuidelineForecast(&gR4Guidelines, NULL);
+            std::memset(&gR4GuidelinesCandidate, 0, sizeof(gR4GuidelinesCandidate));
             gR4GuidelinesCountdown = 0;
             gR4GuidelinesWasValid = NO;
-        } else if (gR4GuidelinesCountdown <= 0) {
-            std::memset(&gR4GuidelinesCandidate, 0, sizeof(gR4GuidelinesCandidate));
-            eightball_r4::PredictEngineeredGuidelines(a, rec.guideAimAngle, rec.cue.power, &gR4GuidelinesCandidate);
-            gR4GuidelinesCountdown = kR4ForecastRefreshSamples - 1;
-            if (gR4GuidelinesCandidate.valid) {
-                const double shooterClassification = rec.game.hasEnteredPlayerTurn != 0
-                    ? rec.game.playerClassificationBackup
-                    : rec.game.opponentClassificationBackup;
-                const int shooterGroup = eightball_r4::GuidelineGroupFromClassification(shooterClassification);
-                eightball_r4::AnnotateGuidelinePocketZones(&gR4GuidelinesCandidate, a.geometry, shooterGroup);
-                if (eightball_r4::CommitValidGuidelineForecast(&gR4Guidelines, &gR4GuidelinesCandidate)) {
-                    if (!gR4GuidelinesWasValid) {
-                        R4Emit(@"r4_guidelines_summary", R4SummaryFields(a, gR4Forecast, @"preshot_onset"));
-                    }
-                    gR4GuidelinesWasValid = YES;
+        } else {
+            const BOOL inputsChanged = !gR4Guidelines.valid ||
+                gR4Guidelines.aimRadians != rec.guideAimAngle ||
+                gR4Guidelines.power != rec.cue.power;
+            if (gR4GuidelinesCountdown <= 0 || inputsChanged) {
+                std::memset(&gR4GuidelinesCandidate, 0, sizeof(gR4GuidelinesCandidate));
+                eightball_r4::PredictEngineeredGuidelines(a, rec.guideAimAngle, rec.cue.power, &gR4GuidelinesCandidate);
+                gR4GuidelinesCountdown = kR4ForecastRefreshSamples - 1;
+                if (gR4GuidelinesCandidate.valid) {
+                    const double shooterClassification = rec.game.hasEnteredPlayerTurn != 0
+                        ? rec.game.playerClassificationBackup
+                        : rec.game.opponentClassificationBackup;
+                    const int shooterGroup = eightball_r4::GuidelineGroupFromClassification(shooterClassification);
+                    eightball_r4::AnnotateGuidelinePocketZones(&gR4GuidelinesCandidate, a.geometry, shooterGroup);
+                }
+                const BOOL wasValid = gR4GuidelinesWasValid;
+                gR4GuidelinesWasValid = eightball_r4::CommitValidGuidelineForecast(
+                    &gR4Guidelines, &gR4GuidelinesCandidate) ? YES : NO;
+                if (gR4GuidelinesWasValid && !wasValid) {
+                    R4Emit(@"r4_guidelines_summary", R4SummaryFields(a, gR4Forecast, @"preshot_onset"));
                 }
             } else {
-                gR4GuidelinesWasValid = NO;
+                gR4GuidelinesCountdown--;
             }
-        } else {
-            gR4GuidelinesCountdown--;
         }
     } else {
         std::memset(&gR4Guidelines, 0, sizeof(gR4Guidelines));
@@ -1327,8 +1331,6 @@ void EightBallR4ProcessRecord(const ProbeRecord &rec) {
         gR4GuidelinesCountdown = 0;
         gR4GuidelinesWasValid = NO;
     }
-    R4RefreshSurfaceProjection(rec);
-
     // Log only real state changes; the overlay refreshes at the sample rate.
     int statusKey = 0;
     if (a.acceptedSnapshots == 0 && a.rejectedSnapshots == 0 && a.sampleNo == 0) {
