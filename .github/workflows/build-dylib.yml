@@ -1,4 +1,4 @@
-name: Build 8BP dynamic probe v8.2 guarded power
+name: Build 8BP dynamic probe v8.3 guarded spin
 
 on:
   workflow_dispatch:
@@ -27,13 +27,19 @@ jobs:
             -I dylib dylib/tests/power_control_test.cpp -o /tmp/8bp-v8-host-test/power_control_test
           /tmp/8bp-v8-host-test/power_control_test
 
-      - name: Compile arm64 iOS dylib (v8.2 guarded R2 power plus v7 aim)
+      - name: Host-test R3 guarded spin/English policy
+        run: |
+          xcrun --sdk macosx clang++ -std=c++11 -Wall -Wextra -Werror \
+            -I dylib dylib/tests/spin_control_test.cpp -o /tmp/8bp-v8-host-test/spin_control_test
+          /tmp/8bp-v8-host-test/spin_control_test
+
+      - name: Compile arm64 iOS dylib (v8.3 guarded R3 spin, R2 power, v7 aim)
         run: bash dylib/build_macos.sh
 
       - name: Upload dylib
         uses: actions/upload-artifact@v4
         with:
-          name: EightBallDynamicProbeV8_2
+          name: EightBallDynamicProbeV8_3
           path: |
             dylib/EightBallOffsetDump.dylib
             dylib/libloader

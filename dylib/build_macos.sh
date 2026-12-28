@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build the v8 probe, R2 configurable power, and retained v7 automatic aim overlay as an arm64 iOS dylib.
+# Build the v8.3 probe: R3 configurable spin/English, R2 configurable power, and retained v7 aim overlay as an arm64 iOS dylib.
 # Needs macOS + Xcode command-line tools. No Theos required.
 set -euo pipefail
 cd "$(dirname "$0")"

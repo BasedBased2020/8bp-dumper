@@ -1,6 +1,6 @@
-// v8.2: guarded R2 configurable power beside the retained v7 automatic aim
-// for 8BP 56.36.1. This is the only translation unit allowed to write game
-// memory, and aim/power cannot be armed together.
+// v8.3: guarded R3 spin/English beside retained v7 automatic aim and R2
+// configurable power for 8BP 56.36.1. This is the only translation unit
+// allowed to write game memory, and aim/power/spin cannot be armed together.
 //
 // v7 aim: one VisualGuide+0x28 write on the first eligible power pull, after
 // solving the selected ball/pocket. Invalid geometry or a blocked path writes
@@ -9,8 +9,11 @@
 // guarded for this exact cue until release/launch: the game's later touch
 // recomputations become requests for the selected target instead of
 // overwriting it. The guard is disengaged on master-off, bypass, launch or
-// timeout. Every calculation, intervention, readback and launch observation is
-// logged beside the unchanged v4 raw trace format.
+// timeout. R3 spin: while eligible, interpose VisualEnglishControl's original
+// updateEnglish: and setEnglish: for that exact control and redirect their
+// value argument to the selected in-disk vector until launch, cancel or an
+// inactivity timeout. Every calculation, intervention, readback and launch
+// observation is logged beside the unchanged v4 raw trace format.
 
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
@@ -19,6 +22,7 @@
 #include "ProbeLayout.h"
 #include "AimGeometry.h"
 #include "PowerControl.h"
+#include "SpinControl.h"
 
 #include <atomic>
 #include <cmath>
@@ -26,6 +30,7 @@
 #include <cstring>
 #include <errno.h>
 #include <fcntl.h>
+#include <time.h>
 #include <unistd.h>
 
 static const double kV7Pi = 3.14159265358979323846264338327950288;
@@ -63,7 +68,14 @@ typedef NS_ENUM(NSInteger, EightBallPowerPhase) {
     EightBallPowerPhaseAwaitingMotion = 4,
 };
 
+typedef NS_ENUM(NSInteger, EightBallSpinPhase) {
+    EightBallSpinPhaseIdle = 0,
+    EightBallSpinPhaseArmed = 1,
+    EightBallSpinPhaseGuarding = 2,
+};
+
 static const uint64_t kV8VisualCuePowerOffset = 0x3f0;
+static const uint64_t kV9SpinGuardInactivityTimeoutNs = 10ULL * 1000ULL * 1000ULL * 1000ULL;
 
 // ---------------------------------------------------------------------------
 // v8.2 power guard.
@@ -179,6 +191,215 @@ static BOOL V82DisengagePowerGuard(void) {
     return gV82PowerGuardEngaged.exchange(false, std::memory_order_acq_rel) ? YES : NO;
 }
 
+// ---------------------------------------------------------------------------
+// v8.3 spin/English guard.
+//
+// VisualEnglishControl.mEnglish (+0x3f8) is a normalized vector in the native
+// English widget's node coordinates (+x right, +y up). A natural drag reaches
+// -updateEnglishFromTouchPoint:, which normalizes to the unit disk and calls
+// -updateEnglish:. That method asks -animateToEnglish:time: to move the
+// visible mEnglish toward the vector and passes the vector to the registered
+// callback. -setEnglish: is the only animation write into mEnglish. Both take
+// the vector by const pointer in x2. Interposing those two methods lets the
+// original animation, callback, visuals and shot bookkeeping run with the
+// selected vector. The overlay issues no direct store for R3.
+//
+// The guard is installed lazily on the first real arm, is bound to the exact
+// sampled VisualEnglishControl, and is removed on launch, cancel, master-off,
+// inactivity timeout or loss of eligibility. Other controls always pass.
+// ---------------------------------------------------------------------------
+
+struct V9SpinVector {
+    double x;
+    double y;
+};
+
+typedef void (*V9EnglishFunction)(void *, void *, const V9SpinVector *);
+static V9EnglishFunction gV9OriginalUpdateEnglish = NULL;
+static V9EnglishFunction gV9OriginalSetEnglish = NULL;
+static std::atomic<int> gV9EnglishGuardInstallState(0);
+static std::atomic<bool> gV9SpinGuardEngaged(false);
+static std::atomic<uintptr_t> gV9SpinGuardControl(0);
+static std::atomic<uint64_t> gV9SpinGuardTargetXBits(0);
+static std::atomic<uint64_t> gV9SpinGuardTargetYBits(0);
+static std::atomic<uint64_t> gV9SpinGuardCallsSeen(0);
+static std::atomic<uint64_t> gV9SpinGuardInputsReplaced(0);
+static std::atomic<uint64_t> gV9SpinGuardUpdateCalls(0);
+static std::atomic<uint64_t> gV9SpinGuardSetCalls(0);
+static std::atomic<uint64_t> gV9SpinGuardLastInputXBits(0);
+static std::atomic<uint64_t> gV9SpinGuardLastInputYBits(0);
+static std::atomic<uint64_t> gV9SpinGuardFirstDifferentXBits(~0ULL);
+static std::atomic<uint64_t> gV9SpinGuardFirstDifferentYBits(~0ULL);
+static std::atomic<bool> gV9SpinGuardFirstDifferenceSeen(false);
+static std::atomic<uint64_t> gV9SpinGuardLastActivityNs(0);
+
+static uint64_t V9MonotonicNowNs(void) {
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return 0;
+    return static_cast<uint64_t>(now.tv_sec) * 1000000000ULL +
+           static_cast<uint64_t>(now.tv_nsec);
+}
+
+static void V9RecordInterposedEnglishCall(BOOL setter,
+                                           const V9SpinVector *incoming,
+                                           bool replaced) {
+    using namespace eightball_spin_v9;
+    gV9SpinGuardCallsSeen.fetch_add(1, std::memory_order_relaxed);
+    if (setter) {
+        gV9SpinGuardSetCalls.fetch_add(1, std::memory_order_relaxed);
+    } else {
+        gV9SpinGuardUpdateCalls.fetch_add(1, std::memory_order_relaxed);
+    }
+    const uint64_t incomingXBits = DoubleBits(incoming->x);
+    const uint64_t incomingYBits = DoubleBits(incoming->y);
+    gV9SpinGuardLastInputXBits.store(incomingXBits, std::memory_order_relaxed);
+    gV9SpinGuardLastInputYBits.store(incomingYBits, std::memory_order_relaxed);
+    if (replaced) {
+        gV9SpinGuardInputsReplaced.fetch_add(1, std::memory_order_relaxed);
+        const uint64_t targetXBits = gV9SpinGuardTargetXBits.load(std::memory_order_relaxed);
+        const uint64_t targetYBits = gV9SpinGuardTargetYBits.load(std::memory_order_relaxed);
+        bool expected = false;
+        if (gV9SpinGuardFirstDifferenceSeen.compare_exchange_strong(
+                expected, true, std::memory_order_relaxed)) {
+            gV9SpinGuardFirstDifferentXBits.store(
+                incomingXBits != targetXBits ? incomingXBits : targetXBits,
+                std::memory_order_relaxed);
+            gV9SpinGuardFirstDifferentYBits.store(
+                incomingYBits != targetYBits ? incomingYBits : targetYBits,
+                std::memory_order_relaxed);
+            gV9SpinGuardFirstDifferenceSeen.store(true, std::memory_order_relaxed);
+        }
+    }
+    const uint64_t now = V9MonotonicNowNs();
+    if (now != 0) gV9SpinGuardLastActivityNs.store(now, std::memory_order_relaxed);
+}
+
+static void V9DispatchGuardedEnglish(BOOL setter,
+                                      void *object,
+                                      void *selector,
+                                      const V9SpinVector *incoming) {
+    using namespace eightball_spin_v9;
+    V9EnglishFunction original = setter ? gV9OriginalSetEnglish : gV9OriginalUpdateEnglish;
+    if (!original) return;
+    if (!incoming) {
+        original(object, selector, incoming);
+        return;
+    }
+    const bool engaged = gV9SpinGuardEngaged.load(std::memory_order_acquire);
+    const uintptr_t expected = gV9SpinGuardControl.load(std::memory_order_relaxed);
+    const double targetX = V82DoubleFromBits(gV9SpinGuardTargetXBits.load(std::memory_order_relaxed));
+    const double targetY = V82DoubleFromBits(gV9SpinGuardTargetYBits.load(std::memory_order_relaxed));
+    const SpinGuardAction action = DecideSpinGuardAction(
+        engaged, reinterpret_cast<uintptr_t>(object), expected,
+        targetX, targetY, incoming->x, incoming->y);
+    if (action == SpinGuardPassThrough ||
+        action == SpinGuardInterposeInvalidTargetPassThrough) {
+        original(object, selector, incoming);
+        return;
+    }
+    V9RecordInterposedEnglishCall(setter, incoming,
+                                  action == SpinGuardInterposeReplacement);
+    V9SpinVector target;
+    target.x = targetX;
+    target.y = targetY;
+    original(object, selector, &target);
+}
+
+static void V9GuardedUpdateEnglish(void *object, void *selector, const V9SpinVector *incoming) {
+    V9DispatchGuardedEnglish(NO, object, selector, incoming);
+}
+
+static void V9GuardedSetEnglish(void *object, void *selector, const V9SpinVector *incoming) {
+    V9DispatchGuardedEnglish(YES, object, selector, incoming);
+}
+
+static BOOL V9EnsureEnglishGuardInstalled(void) {
+    const int state = gV9EnglishGuardInstallState.load(std::memory_order_acquire);
+    if (state == 1) return YES;
+    if (state == -1) return NO;
+    Class cls = objc_getClass("VisualEnglishControl");
+    if (!cls) return NO;
+    Method updateMethod = class_getInstanceMethod(cls, sel_registerName("updateEnglish:"));
+    Method setMethod = class_getInstanceMethod(cls, sel_registerName("setEnglish:"));
+    if (!updateMethod || !setMethod) return NO;
+    IMP originalUpdate = method_getImplementation(updateMethod);
+    IMP originalSet = method_getImplementation(setMethod);
+    if (!originalUpdate || !originalSet ||
+        originalUpdate == (IMP)V9GuardedUpdateEnglish ||
+        originalSet == (IMP)V9GuardedSetEnglish) {
+        gV9EnglishGuardInstallState.store(-1, std::memory_order_release);
+        return NO;
+    }
+    gV9OriginalUpdateEnglish = reinterpret_cast<V9EnglishFunction>(originalUpdate);
+    gV9OriginalSetEnglish = reinterpret_cast<V9EnglishFunction>(originalSet);
+    method_setImplementation(setMethod, (IMP)V9GuardedSetEnglish);
+    if (method_getImplementation(updateMethod) != (IMP)V9GuardedUpdateEnglish) {
+        method_setImplementation(updateMethod, (IMP)V9GuardedUpdateEnglish);
+    }
+    gV9EnglishGuardInstallState.store(1, std::memory_order_release);
+    return YES;
+}
+
+struct V9SpinGuardSnapshot {
+    BOOL engaged;
+    uintptr_t control;
+    uint64_t targetXBits;
+    uint64_t targetYBits;
+    uint64_t callsSeen;
+    uint64_t inputsReplaced;
+    uint64_t updateCalls;
+    uint64_t setCalls;
+    uint64_t lastInputXBits;
+    uint64_t lastInputYBits;
+    BOOL hasFirstDifference;
+    uint64_t firstDifferentXBits;
+    uint64_t firstDifferentYBits;
+    uint64_t lastActivityNs;
+};
+
+static V9SpinGuardSnapshot V9SnapshotSpinGuard(void) {
+    V9SpinGuardSnapshot snapshot;
+    snapshot.engaged = gV9SpinGuardEngaged.load(std::memory_order_acquire);
+    snapshot.control = gV9SpinGuardControl.load(std::memory_order_relaxed);
+    snapshot.targetXBits = gV9SpinGuardTargetXBits.load(std::memory_order_relaxed);
+    snapshot.targetYBits = gV9SpinGuardTargetYBits.load(std::memory_order_relaxed);
+    snapshot.callsSeen = gV9SpinGuardCallsSeen.load(std::memory_order_relaxed);
+    snapshot.inputsReplaced = gV9SpinGuardInputsReplaced.load(std::memory_order_relaxed);
+    snapshot.updateCalls = gV9SpinGuardUpdateCalls.load(std::memory_order_relaxed);
+    snapshot.setCalls = gV9SpinGuardSetCalls.load(std::memory_order_relaxed);
+    snapshot.lastInputXBits = gV9SpinGuardLastInputXBits.load(std::memory_order_relaxed);
+    snapshot.lastInputYBits = gV9SpinGuardLastInputYBits.load(std::memory_order_relaxed);
+    snapshot.hasFirstDifference = gV9SpinGuardFirstDifferenceSeen.load(std::memory_order_relaxed);
+    snapshot.firstDifferentXBits = gV9SpinGuardFirstDifferentXBits.load(std::memory_order_relaxed);
+    snapshot.firstDifferentYBits = gV9SpinGuardFirstDifferentYBits.load(std::memory_order_relaxed);
+    snapshot.lastActivityNs = gV9SpinGuardLastActivityNs.load(std::memory_order_relaxed);
+    return snapshot;
+}
+
+static void V9EngageEnglishGuard(uintptr_t control, double targetX, double targetY) {
+    using namespace eightball_spin_v9;
+    gV9SpinGuardCallsSeen.store(0, std::memory_order_relaxed);
+    gV9SpinGuardInputsReplaced.store(0, std::memory_order_relaxed);
+    gV9SpinGuardUpdateCalls.store(0, std::memory_order_relaxed);
+    gV9SpinGuardSetCalls.store(0, std::memory_order_relaxed);
+    gV9SpinGuardLastInputXBits.store(0, std::memory_order_relaxed);
+    gV9SpinGuardLastInputYBits.store(0, std::memory_order_relaxed);
+    gV9SpinGuardFirstDifferentXBits.store(~0ULL, std::memory_order_relaxed);
+    gV9SpinGuardFirstDifferentYBits.store(~0ULL, std::memory_order_relaxed);
+    gV9SpinGuardFirstDifferenceSeen.store(false, std::memory_order_relaxed);
+    gV9SpinGuardTargetXBits.store(DoubleBits(targetX), std::memory_order_relaxed);
+    gV9SpinGuardTargetYBits.store(DoubleBits(targetY), std::memory_order_relaxed);
+    gV9SpinGuardControl.store(control, std::memory_order_relaxed);
+    uint64_t now = V9MonotonicNowNs();
+    if (now == 0) now = 1;
+    gV9SpinGuardLastActivityNs.store(now, std::memory_order_relaxed);
+    gV9SpinGuardEngaged.store(true, std::memory_order_release);
+}
+
+static BOOL V9DisengageEnglishGuard(void) {
+    return gV9SpinGuardEngaged.exchange(false, std::memory_order_acq_rel) ? YES : NO;
+}
+
 static double V7NormalizeRad(double angle) {
     return eightball_aim_v7::NormalizeRadians(angle);
 }
@@ -277,6 +498,34 @@ static void V82AddPowerGuardFields(NSMutableDictionary *event, V82PowerGuardSnap
     if (snapshot.firstDifferentBits != ~0ULL) {
         event[@"powerGuardFirstReplacedInput"] = V7JSONDouble(V82DoubleFromBits(snapshot.firstDifferentBits));
     }
+}
+
+static void V9AddSpinGuardFields(NSMutableDictionary *event, V9SpinGuardSnapshot snapshot) {
+    event[@"spinGuardEngagedAfterCall"] = @(snapshot.engaged);
+    event[@"spinGuardControl"] = V7Hex(snapshot.control);
+    event[@"spinGuardTargetX"] = V7JSONDouble(V82DoubleFromBits(snapshot.targetXBits));
+    event[@"spinGuardTargetY"] = V7JSONDouble(V82DoubleFromBits(snapshot.targetYBits));
+    event[@"spinGuardTargetXBits"] = V7Hex(snapshot.targetXBits);
+    event[@"spinGuardTargetYBits"] = V7Hex(snapshot.targetYBits);
+    event[@"spinGuardCallsSeen"] = @(snapshot.callsSeen);
+    event[@"spinGuardInputsReplaced"] = @(snapshot.inputsReplaced);
+    event[@"spinGuardUpdateCalls"] = @(snapshot.updateCalls);
+    event[@"spinGuardSetCalls"] = @(snapshot.setCalls);
+    if (snapshot.callsSeen > 0) {
+        event[@"spinGuardLastInputX"] = V7JSONDouble(V82DoubleFromBits(snapshot.lastInputXBits));
+        event[@"spinGuardLastInputY"] = V7JSONDouble(V82DoubleFromBits(snapshot.lastInputYBits));
+        event[@"spinGuardLastInputXBits"] = V7Hex(snapshot.lastInputXBits);
+        event[@"spinGuardLastInputYBits"] = V7Hex(snapshot.lastInputYBits);
+    }
+    if (snapshot.hasFirstDifference) {
+        event[@"spinGuardFirstReplacedInputX"] =
+            V7JSONDouble(V82DoubleFromBits(snapshot.firstDifferentXBits));
+        event[@"spinGuardFirstReplacedInputY"] =
+            V7JSONDouble(V82DoubleFromBits(snapshot.firstDifferentYBits));
+        event[@"spinGuardFirstReplacedInputXBits"] = V7Hex(snapshot.firstDifferentXBits);
+        event[@"spinGuardFirstReplacedInputYBits"] = V7Hex(snapshot.firstDifferentYBits);
+    }
+    event[@"spinGuardLastActivityNs"] = @(snapshot.lastActivityNs);
 }
 
 static NSString *V7PocketName(int index) {
@@ -511,17 +760,24 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
 @property (nonatomic, assign) BOOL masterEnabled;
 @property (nonatomic, assign) BOOL aimTestEnabled;
 @property (nonatomic, assign) BOOL powerTestEnabled;
+@property (nonatomic, assign) BOOL spinTestEnabled;
 @property (nonatomic, assign) BOOL dryRun;
 @property (nonatomic, assign) int targetBallNumber;
 @property (nonatomic, assign) int pocketIndex;
 @property (nonatomic, assign) int powerTargetPercent;
+@property (nonatomic, assign) int spinSidePercent;
+@property (nonatomic, assign) int spinVerticalPercent;
 @property (nonatomic, assign) EightBallTrialPhase phase;
 @property (nonatomic, assign) EightBallPowerPhase powerPhase;
+@property (nonatomic, assign) EightBallSpinPhase spinPhase;
 @property (nonatomic, copy) NSString *statusText;
 @property (nonatomic, copy) void (^stateChanged)(void);
 - (void)cycleTargetBallBy:(int)delta;
 - (void)cyclePocketBy:(int)delta;
 - (void)stepPowerTargetBy:(int)deltaSteps;
+- (void)stepSpinSideBy:(int)deltaSteps;
+- (void)stepSpinVerticalBy:(int)deltaSteps;
+- (void)resetSpinTarget;
 - (void)setDryRun:(BOOL)dryRun;
 - (void)processRecord:(ProbeRecord &)rec;
 @end
@@ -559,6 +815,13 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
 @property (nonatomic, assign) double powerStableLastPower;
 @property (nonatomic, assign) double powerStableTouchX;
 @property (nonatomic, assign) double powerStableTouchY;
+@property (nonatomic, assign) uint64_t spinTrialId;
+@property (nonatomic, assign) uint64_t spinEngageSample;
+@property (nonatomic, assign) uint64_t spinEngageMonoNs;
+@property (nonatomic, assign) BOOL spinDryRun;
+@property (nonatomic, assign) BOOL spinGuardRequired;
+@property (nonatomic, assign) BOOL spinSawPowerActive;
+@property (nonatomic, assign) uintptr_t spinExpectedEnglishAddress;
 @end
 
 @implementation EightBallV7Experiment
@@ -569,12 +832,16 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
         _masterEnabled = NO;
         _aimTestEnabled = NO;
         _powerTestEnabled = NO;
+        _spinTestEnabled = NO;
         _dryRun = NO;
         _targetBallNumber = 1;
         _pocketIndex = 0;
         _powerTargetPercent = eightball_power_v8::kDefaultTargetPercent;
+        _spinSidePercent = eightball_spin_v9::kDefaultSidePercent;
+        _spinVerticalPercent = eightball_spin_v9::kDefaultVerticalPercent;
         _phase = EightBallTrialPhaseIdle;
         _powerPhase = EightBallPowerPhaseIdle;
+        _spinPhase = EightBallSpinPhaseIdle;
         _statusText = @"OFF - all writes disabled";
     }
     return self;
@@ -587,12 +854,12 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
 
 - (void)logSessionConfiguration {
     NSMutableDictionary *event = V7Event(@"session_configured");
-    event[@"probeVersion"] = @"8.2.0";
-    event[@"eventSchema"] = @6;
+    event[@"probeVersion"] = @"8.3.0";
+    event[@"eventSchema"] = @7;
     event[@"traceMagic"] = @"8BPTRC04";
     event[@"traceFormatVersion"] = @(kProbeFormatVersion);
     event[@"traceRecordBytes"] = @(sizeof(ProbeRecord));
-    event[@"mode"] = @"automatic_direct_pot_aim_and_guarded_r2_configurable_power";
+    event[@"mode"] = @"automatic_direct_pot_aim_guarded_r2_power_and_guarded_r3_spin";
     event[@"solverVersion"] = @"ghost_ball_centerline_v1";
     event[@"targetField"] = @"VisualGuide.guideAimAngle";
     event[@"targetFieldOffset"] = @"0x28";
@@ -625,7 +892,8 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
     event[@"defaultMasterEnabled"] = @NO;
     event[@"defaultAimTestEnabled"] = @NO;
     event[@"defaultDryRun"] = @NO;
-    event[@"runtimeFeatures"] = @[@"v7_1_automatic_aim", @"r2_guarded_configurable_power"];
+    event[@"runtimeFeatures"] = @[@"v7_1_automatic_aim", @"r2_guarded_configurable_power",
+                                  @"r3_guarded_configurable_spin"];
     event[@"powerMode"] = @"r2_guarded_configurable_power_normalized";
     event[@"powerTargetField"] = @"VisualCue.mPower";
     event[@"powerTargetFieldOffset"] = @"0x3f0";
@@ -646,6 +914,28 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
     event[@"powerTargetsObservedInV6"] = @[@"0.3403", @"1.0"];
     event[@"powerCommitPolicy"] = @"one_initial_store_after_identical_hold_then_guard_until_launch";
     event[@"powerLaunchMetric"] = @"hypot(cueBall.velocityX, cueBall.velocityY) first sampled speed above launchSpeedThreshold";
+    event[@"spinMode"] = @"r3_guarded_configurable_english_vector";
+    event[@"spinTargetFields"] = @[@"VisualEnglishControl.mEnglish (+0x3f8,+0x400)",
+                                   @"VisualEnglishControl.mAnimateEnglishTarget (+0x488,+0x490)"];
+    event[@"spinNativeCoordinateSpace"] = @"VisualEnglishControl node space sampled as englishX,englishY; +x is right and +y is up";
+    event[@"spinTargetEncoding"] = @"binary64 per component: sidePercent/100.0 and verticalPercent/100.0, stored unchanged on a valid in-disk grid point";
+    event[@"spinSideMinPercent"] = @(eightball_spin_v9::kMinAxisPercent);
+    event[@"spinSideMaxPercent"] = @(eightball_spin_v9::kMaxAxisPercent);
+    event[@"spinVerticalMinPercent"] = @(eightball_spin_v9::kMinAxisPercent);
+    event[@"spinVerticalMaxPercent"] = @(eightball_spin_v9::kMaxAxisPercent);
+    event[@"spinAxisStepPercent"] = @(eightball_spin_v9::kAxisStepPercent);
+    event[@"defaultSpinSidePercent"] = @(eightball_spin_v9::kDefaultSidePercent);
+    event[@"defaultSpinVerticalPercent"] = @(eightball_spin_v9::kDefaultVerticalPercent);
+    event[@"spinUnitDiskConstraint"] = @"sidePercent^2 + verticalPercent^2 <= 10000 (within binary rounding tolerance); outside-disk steps are refused, never clamped";
+    event[@"spinGuardPolicy"] = @"interpose_original_VisualEnglishControl_updateEnglish_and_setEnglish_for_exact_control";
+    event[@"spinGuardCallInterposition"] = @"replace_x2_value_pointer_with_selected_vector_then_call_original_IMP";
+    event[@"spinGuardSubstitutionScope"] = @"engaged_trial_only_exact_control_only_original_IMP_terminates_at_launch_cancel_master_off_or_inactivity_timeout";
+    event[@"spinGuardInstallPolicy"] = @"lazy_on_first_real_spin_arm_both_methods_required";
+    event[@"spinGuardInactivityTimeoutNs"] = @(kV9SpinGuardInactivityTimeoutNs);
+    event[@"spinGuardActivitySignals"] = @[@"valid_interposed_call_on_exact_control", @"sampled_powerMode_nonzero"];
+    event[@"directSpinStoresByOverlay"] = @0;
+    event[@"spinLaunchMetric"] = @"hypot(cueBall.velocityX, cueBall.velocityY) first sampled speed above launchSpeedThreshold";
+    event[@"spinAcceptanceReads"] = @[@"english.englishX", @"english.englishY", @"english.animateEnglishTargetX", @"english.animateEnglishTargetY", @"balls[0].spinX", @"balls[0].spinY", @"balls[0].spinZ"];
     event[@"panelLayout"] = @"v8_0_1_fixed_width_pinned_header_and_status_scrolling_controls";
     event[@"directory"] = gV7Directory ?: @"";
     V7WriteEvent(event);
@@ -678,9 +968,12 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
     if (_masterEnabled == enabled) return;
     _masterEnabled = enabled;
     const BOOL guardWasEngaged = !enabled && V82DisengagePowerGuard();
+    const BOOL spinGuardWasEngaged = !enabled && V9DisengageEnglishGuard();
+    const V9SpinGuardSnapshot spinStopped = V9SnapshotSpinGuard();
     NSMutableDictionary *change = V7Event(@"master_changed");
     change[@"enabled"] = @(enabled);
     change[@"powerGuardWasEngaged"] = @(guardWasEngaged);
+    change[@"spinGuardWasEngaged"] = @(spinGuardWasEngaged);
     change[@"sampleNo"] = @(self.lastSampleNo);
     change[@"monotonicNs"] = @(self.lastMonoNs);
     V7WriteEvent(change);
@@ -715,6 +1008,28 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
             V7WriteEvent(disarmed);
             self.statusText = @"CANCELLED - master off; power guard released";
         }
+        if (self.spinPhase != EightBallSpinPhaseIdle) {
+            const BOOL wasGuarding = self.spinPhase == EightBallSpinPhaseGuarding;
+            const BOOL methodCalls = self.spinGuardRequired && spinGuardWasEngaged &&
+                                     spinStopped.callsSeen > 0;
+            _spinTestEnabled = NO;
+            self.spinPhase = EightBallSpinPhaseIdle;
+            NSMutableDictionary *cancel = V7Event(@"spin_trial_cancelled");
+            cancel[@"spinTrialId"] = @(self.spinTrialId);
+            cancel[@"targetSidePercent"] = @(self.spinSidePercent);
+            cancel[@"targetVerticalPercent"] = @(self.spinVerticalPercent);
+            cancel[@"stage"] = wasGuarding ? @"guarding" : @"armed";
+            cancel[@"reason"] = @"master_disabled";
+            cancel[@"sampleNo"] = @(self.lastSampleNo);
+            cancel[@"monotonicNs"] = @(self.lastMonoNs);
+            cancel[@"writePerformed"] = @(methodCalls);
+            cancel[@"writesIssued"] = @(methodCalls ? spinStopped.inputsReplaced : 0);
+            cancel[@"directStoresIssued"] = @0;
+            cancel[@"spinGuardWasEngaged"] = @(spinGuardWasEngaged);
+            if (self.spinGuardRequired && spinGuardWasEngaged) V9AddSpinGuardFields(cancel, spinStopped);
+            V7WriteEvent(cancel);
+            self.statusText = @"CANCELLED - master off; spin guard released";
+        }
         const BOOL wasArmed = (self.phase == EightBallTrialPhaseArmed);
         _aimTestEnabled = NO;
         if (wasArmed) {
@@ -735,7 +1050,8 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
         } else if (self.phase == EightBallTrialPhaseIdle) {
             self.statusText = @"OFF - all writes disabled";
         }
-    } else if (self.phase == EightBallTrialPhaseIdle && self.powerPhase == EightBallPowerPhaseIdle) {
+    } else if (self.phase == EightBallTrialPhaseIdle && self.powerPhase == EightBallPowerPhaseIdle &&
+               self.spinPhase == EightBallSpinPhaseIdle) {
         self.statusText = @"READY - master on, not armed";
     }
     [self notifyState];
@@ -744,7 +1060,8 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
 - (void)setAimTestEnabled:(BOOL)enabled {
     if (enabled) {
         if (!_masterEnabled || self.phase != EightBallTrialPhaseIdle ||
-            self.powerPhase != EightBallPowerPhaseIdle) {
+            self.powerPhase != EightBallPowerPhaseIdle ||
+            self.spinPhase != EightBallSpinPhaseIdle) {
             [self notifyState];
             return;
         }
@@ -792,7 +1109,8 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
 }
 
 - (void)cycleTargetBallBy:(int)delta {
-    if (self.phase != EightBallTrialPhaseIdle || self.powerPhase != EightBallPowerPhaseIdle) {
+    if (self.phase != EightBallTrialPhaseIdle || self.powerPhase != EightBallPowerPhaseIdle ||
+        self.spinPhase != EightBallSpinPhaseIdle) {
         [self notifyState];
         return;
     }
@@ -810,7 +1128,8 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
 }
 
 - (void)cyclePocketBy:(int)delta {
-    if (self.phase != EightBallTrialPhaseIdle || self.powerPhase != EightBallPowerPhaseIdle) {
+    if (self.phase != EightBallTrialPhaseIdle || self.powerPhase != EightBallPowerPhaseIdle ||
+        self.spinPhase != EightBallSpinPhaseIdle) {
         [self notifyState];
         return;
     }
@@ -829,7 +1148,8 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
 }
 
 - (void)setDryRun:(BOOL)dryRun {
-    if (self.phase != EightBallTrialPhaseIdle || self.powerPhase != EightBallPowerPhaseIdle) {
+    if (self.phase != EightBallTrialPhaseIdle || self.powerPhase != EightBallPowerPhaseIdle ||
+        self.spinPhase != EightBallSpinPhaseIdle) {
         [self notifyState];
         return;
     }
@@ -847,7 +1167,8 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
 
 - (void)stepPowerTargetBy:(int)deltaSteps {
     using namespace eightball_power_v8;
-    if (self.phase != EightBallTrialPhaseIdle || self.powerPhase != EightBallPowerPhaseIdle) {
+    if (self.phase != EightBallTrialPhaseIdle || self.powerPhase != EightBallPowerPhaseIdle ||
+        self.spinPhase != EightBallSpinPhaseIdle) {
         [self notifyState];
         return;
     }
@@ -875,7 +1196,7 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
     using namespace eightball_power_v8;
     if (enabled) {
         if (!_masterEnabled || self.phase != EightBallTrialPhaseIdle ||
-            self.powerPhase != EightBallPowerPhaseIdle ||
+            self.powerPhase != EightBallPowerPhaseIdle || self.spinPhase != EightBallSpinPhaseIdle ||
             !IsValidTargetPercent(self.powerTargetPercent)) {
             [self notifyState];
             return;
@@ -955,6 +1276,558 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
     } else if (self.powerPhase == EightBallPowerPhaseIdle) {
         _powerTestEnabled = NO;
         [self notifyState];
+    }
+}
+
+- (void)stepSpinSideBy:(int)deltaSteps {
+    using namespace eightball_spin_v9;
+    if (!_masterEnabled || self.phase != EightBallTrialPhaseIdle ||
+        self.powerPhase != EightBallPowerPhaseIdle ||
+        self.spinPhase != EightBallSpinPhaseIdle) {
+        [self notifyState];
+        return;
+    }
+    SpinSelection current;
+    current.sidePercent = self.spinSidePercent;
+    current.verticalPercent = self.spinVerticalPercent;
+    SpinSelection proposed = current;
+    const SpinStepResult result = StepSpinSelection(
+        current, deltaSteps * kAxisStepPercent, 0, &proposed);
+    NSMutableDictionary *selection = V7Event(@"spin_target_selected");
+    selection[@"axis"] = @"side";
+    selection[@"deltaPercent"] = @(deltaSteps * kAxisStepPercent);
+    selection[@"sampleNo"] = @(self.lastSampleNo);
+    selection[@"monotonicNs"] = @(self.lastMonoNs);
+    selection[@"previousSidePercent"] = @(current.sidePercent);
+    selection[@"previousVerticalPercent"] = @(current.verticalPercent);
+    if (result != SpinStepChanged) {
+        selection[@"changed"] = @NO;
+        selection[@"reason"] = result == SpinStepRejectedMagnitude ? @"outside_unit_disk" :
+                               result == SpinStepUnchanged ? @"axis_limit" : @"invalid_request";
+        if (result == SpinStepRejectedMagnitude) {
+            self.statusText = @"SPIN TARGET REFUSED - combined strength would exceed 100%; lower the other axis";
+        }
+        V7WriteEvent(selection);
+        [self notifyState];
+        return;
+    }
+    self.spinSidePercent = proposed.sidePercent;
+    self.spinVerticalPercent = proposed.verticalPercent;
+    TargetVector target;
+    (void)TryMakeTarget(proposed, &target);
+    selection[@"changed"] = @YES;
+    selection[@"sidePercent"] = @(proposed.sidePercent);
+    selection[@"verticalPercent"] = @(proposed.verticalPercent);
+    selection[@"targetX"] = @(target.x);
+    selection[@"targetY"] = @(target.y);
+    selection[@"targetXBits"] = V7Hex(DoubleBits(target.x));
+    selection[@"targetYBits"] = V7Hex(DoubleBits(target.y));
+    selection[@"targetMagnitudeSquared"] = @(target.x * target.x + target.y * target.y);
+    self.statusText = [NSString stringWithFormat:@"SPIN READY - side %d%%, vertical %d%%; arm when ready",
+                       self.spinSidePercent, self.spinVerticalPercent];
+    V7WriteEvent(selection);
+    [self notifyState];
+}
+
+- (void)stepSpinVerticalBy:(int)deltaSteps {
+    using namespace eightball_spin_v9;
+    if (!_masterEnabled || self.phase != EightBallTrialPhaseIdle ||
+        self.powerPhase != EightBallPowerPhaseIdle ||
+        self.spinPhase != EightBallSpinPhaseIdle) {
+        [self notifyState];
+        return;
+    }
+    SpinSelection current;
+    current.sidePercent = self.spinSidePercent;
+    current.verticalPercent = self.spinVerticalPercent;
+    SpinSelection proposed = current;
+    const SpinStepResult result = StepSpinSelection(
+        current, 0, deltaSteps * kAxisStepPercent, &proposed);
+    NSMutableDictionary *selection = V7Event(@"spin_target_selected");
+    selection[@"axis"] = @"vertical";
+    selection[@"deltaPercent"] = @(deltaSteps * kAxisStepPercent);
+    selection[@"sampleNo"] = @(self.lastSampleNo);
+    selection[@"monotonicNs"] = @(self.lastMonoNs);
+    selection[@"previousSidePercent"] = @(current.sidePercent);
+    selection[@"previousVerticalPercent"] = @(current.verticalPercent);
+    if (result != SpinStepChanged) {
+        selection[@"changed"] = @NO;
+        selection[@"reason"] = result == SpinStepRejectedMagnitude ? @"outside_unit_disk" :
+                               result == SpinStepUnchanged ? @"axis_limit" : @"invalid_request";
+        if (result == SpinStepRejectedMagnitude) {
+            self.statusText = @"SPIN TARGET REFUSED - combined strength would exceed 100%; lower the other axis";
+        }
+        V7WriteEvent(selection);
+        [self notifyState];
+        return;
+    }
+    self.spinSidePercent = proposed.sidePercent;
+    self.spinVerticalPercent = proposed.verticalPercent;
+    TargetVector target;
+    (void)TryMakeTarget(proposed, &target);
+    selection[@"changed"] = @YES;
+    selection[@"sidePercent"] = @(proposed.sidePercent);
+    selection[@"verticalPercent"] = @(proposed.verticalPercent);
+    selection[@"targetX"] = @(target.x);
+    selection[@"targetY"] = @(target.y);
+    selection[@"targetXBits"] = V7Hex(DoubleBits(target.x));
+    selection[@"targetYBits"] = V7Hex(DoubleBits(target.y));
+    selection[@"targetMagnitudeSquared"] = @(target.x * target.x + target.y * target.y);
+    self.statusText = [NSString stringWithFormat:@"SPIN READY - side %d%%, vertical %d%%; arm when ready",
+                       self.spinSidePercent, self.spinVerticalPercent];
+    V7WriteEvent(selection);
+    [self notifyState];
+}
+
+- (void)resetSpinTarget {
+    using namespace eightball_spin_v9;
+    if (!_masterEnabled || self.phase != EightBallTrialPhaseIdle ||
+        self.powerPhase != EightBallPowerPhaseIdle ||
+        self.spinPhase != EightBallSpinPhaseIdle) {
+        [self notifyState];
+        return;
+    }
+    if (self.spinSidePercent == kDefaultSidePercent &&
+        self.spinVerticalPercent == kDefaultVerticalPercent) {
+        [self notifyState];
+        return;
+    }
+    const int oldSide = self.spinSidePercent;
+    const int oldVertical = self.spinVerticalPercent;
+    self.spinSidePercent = kDefaultSidePercent;
+    self.spinVerticalPercent = kDefaultVerticalPercent;
+    const TargetVector target = {0.0, 0.0};
+    self.statusText = @"SPIN READY - centered at side 0%, vertical 0%; arm when ready";
+    NSMutableDictionary *selection = V7Event(@"spin_target_selected");
+    selection[@"axis"] = @"center";
+    selection[@"reset"] = @YES;
+    selection[@"changed"] = @YES;
+    selection[@"previousSidePercent"] = @(oldSide);
+    selection[@"previousVerticalPercent"] = @(oldVertical);
+    selection[@"sidePercent"] = @0;
+    selection[@"verticalPercent"] = @0;
+    selection[@"targetX"] = @(target.x);
+    selection[@"targetY"] = @(target.y);
+    selection[@"targetXBits"] = V7Hex(DoubleBits(target.x));
+    selection[@"targetYBits"] = V7Hex(DoubleBits(target.y));
+    selection[@"targetMagnitudeSquared"] = @0;
+    selection[@"sampleNo"] = @(self.lastSampleNo);
+    selection[@"monotonicNs"] = @(self.lastMonoNs);
+    V7WriteEvent(selection);
+    [self notifyState];
+}
+
+- (void)setSpinTestEnabled:(BOOL)enabled {
+    using namespace eightball_spin_v9;
+    if (enabled) {
+        if (!_masterEnabled || self.phase != EightBallTrialPhaseIdle ||
+            self.powerPhase != EightBallPowerPhaseIdle ||
+            self.spinPhase != EightBallSpinPhaseIdle) {
+            [self notifyState];
+            return;
+        }
+        SpinSelection selection;
+        selection.sidePercent = self.spinSidePercent;
+        selection.verticalPercent = self.spinVerticalPercent;
+        TargetVector target;
+        if (!TryMakeTarget(selection, &target)) {
+            self.statusText = @"SPIN UNAVAILABLE - target is outside the unit disk";
+            NSMutableDictionary *refused = V7Event(@"spin_guard_unavailable");
+            refused[@"reason"] = @"target_outside_unit_disk";
+            refused[@"sidePercent"] = @(self.spinSidePercent);
+            refused[@"verticalPercent"] = @(self.spinVerticalPercent);
+            refused[@"writePerformed"] = @NO;
+            refused[@"writesIssued"] = @0;
+            refused[@"directStoresIssued"] = @0;
+            V7WriteEvent(refused);
+            [self notifyState];
+            return;
+        }
+        const BOOL needsGuard = !self.dryRun;
+        if (needsGuard && !V9EnsureEnglishGuardInstalled()) {
+            self.statusText = @"SPIN UNAVAILABLE - game English methods could not be guarded; no write";
+            NSMutableDictionary *refused = V7Event(@"spin_guard_unavailable");
+            refused[@"reason"] = @"VisualEnglishControl_updateEnglish_or_setEnglish_method_not_found";
+            refused[@"targetSidePercent"] = @(self.spinSidePercent);
+            refused[@"targetVerticalPercent"] = @(self.spinVerticalPercent);
+            refused[@"writePerformed"] = @NO;
+            refused[@"writesIssued"] = @0;
+            refused[@"directStoresIssued"] = @0;
+            refused[@"sampleNo"] = @(self.lastSampleNo);
+            refused[@"monotonicNs"] = @(self.lastMonoNs);
+            V7WriteEvent(refused);
+            [self notifyState];
+            return;
+        }
+        (void)V9DisengageEnglishGuard();
+        _spinTestEnabled = YES;
+        self.spinPhase = EightBallSpinPhaseArmed;
+        self.spinTrialId++;
+        self.spinEngageSample = 0;
+        self.spinEngageMonoNs = 0;
+        self.spinDryRun = self.dryRun;
+        self.spinGuardRequired = needsGuard;
+        self.spinSawPowerActive = NO;
+        self.statusText = [NSString stringWithFormat:@"SPIN ARMED side %d%%, vertical %d%% - await local-turn sample",
+                           self.spinSidePercent, self.spinVerticalPercent];
+        NSMutableDictionary *armed = V7Event(@"spin_trial_armed");
+        armed[@"spinTrialId"] = @(self.spinTrialId);
+        armed[@"targetSidePercent"] = @(self.spinSidePercent);
+        armed[@"targetVerticalPercent"] = @(self.spinVerticalPercent);
+        armed[@"targetX"] = @(target.x);
+        armed[@"targetY"] = @(target.y);
+        armed[@"targetXBits"] = V7Hex(DoubleBits(target.x));
+        armed[@"targetYBits"] = V7Hex(DoubleBits(target.y));
+        armed[@"targetMagnitudeSquared"] = @(target.x * target.x + target.y * target.y);
+        armed[@"writeIntent"] = @(needsGuard);
+        armed[@"directStoreIntent"] = @NO;
+        armed[@"mode"] = self.spinDryRun ? @"spin_control_no_write" : @"r3_guarded_spin";
+        armed[@"spinGuardRequired"] = @(needsGuard);
+        armed[@"spinGuardInstalled"] = @(needsGuard);
+        armed[@"requiresEligibleLocalTurnSample"] = @YES;
+        armed[@"requiresInactivePowerModeAtEngage"] = @YES;
+        armed[@"sampleNo"] = @(self.lastSampleNo);
+        armed[@"monotonicNs"] = @(self.lastMonoNs);
+        V7WriteEvent(armed);
+        [self notifyState];
+        return;
+    }
+
+    if (self.spinPhase == EightBallSpinPhaseArmed) {
+        _spinTestEnabled = NO;
+        self.spinPhase = EightBallSpinPhaseIdle;
+        self.statusText = @"CANCELLED - spin trial off; no write";
+        NSMutableDictionary *cancel = V7Event(@"spin_trial_cancelled");
+        cancel[@"spinTrialId"] = @(self.spinTrialId);
+        cancel[@"targetSidePercent"] = @(self.spinSidePercent);
+        cancel[@"targetVerticalPercent"] = @(self.spinVerticalPercent);
+        cancel[@"stage"] = @"armed";
+        cancel[@"reason"] = @"feature_disabled";
+        cancel[@"sampleNo"] = @(self.lastSampleNo);
+        cancel[@"monotonicNs"] = @(self.lastMonoNs);
+        cancel[@"writePerformed"] = @NO;
+        cancel[@"writesIssued"] = @0;
+        cancel[@"directStoresIssued"] = @0;
+        cancel[@"spinGuardReleased"] = @NO;
+        V7WriteEvent(cancel);
+        [self notifyState];
+    } else if (self.spinPhase == EightBallSpinPhaseGuarding) {
+        _spinTestEnabled = NO;
+        [self cancelSpinWithReason:@"feature_disabled" record:NULL];
+    } else {
+        _spinTestEnabled = NO;
+        [self notifyState];
+    }
+}
+
+- (BOOL)isEligibleForSpin:(const ProbeRecord &)rec {
+    if (!V7IsAcceptedPlayMode(rec.game.gameMode)) return NO;
+    if (rec.playerAddress == 0 || rec.lastPlayerAddress != rec.playerAddress) return NO;
+    if (rec.game.hasEnteredPlayerTurn == 0.0) return NO;
+    if (!V7IsPlausibleDataPointer(rec.cueAddress)) return NO;
+    if (!V7IsPlausibleDataPointer(rec.englishAddress)) return NO;
+    if (rec.cue.powerMode != 0.0) return NO;
+    return YES;
+}
+
+- (void)refuseSpinBeforeEngageWithReason:(NSString *)reason record:(const ProbeRecord &)rec {
+    _spinTestEnabled = NO;
+    self.spinPhase = EightBallSpinPhaseIdle;
+    self.statusText = [NSString stringWithFormat:@"NO SPIN GUARD - %@", reason];
+    NSMutableDictionary *refused = V7Event(@"spin_trial_refused");
+    refused[@"spinTrialId"] = @(self.spinTrialId);
+    refused[@"targetSidePercent"] = @(self.spinSidePercent);
+    refused[@"targetVerticalPercent"] = @(self.spinVerticalPercent);
+    refused[@"reason"] = reason;
+    refused[@"sampleNo"] = @(rec.sampleNo);
+    refused[@"monotonicNs"] = @(rec.monotonicNs);
+    refused[@"wallclockNs"] = @(rec.wallclockNs);
+    refused[@"gmAddress"] = V7Hex(rec.gmAddress);
+    refused[@"englishAddress"] = V7Hex(rec.englishAddress);
+    refused[@"cueAddress"] = V7Hex(rec.cueAddress);
+    refused[@"gameMode"] = V7JSONDouble(rec.game.gameMode);
+    refused[@"observedPowerMode"] = V7JSONDouble(rec.cue.powerMode);
+    refused[@"observedEnglishEnabled"] = V7JSONDouble(rec.english.enabled);
+    refused[@"writePerformed"] = @NO;
+    refused[@"writesIssued"] = @0;
+    refused[@"directStoresIssued"] = @0;
+    V7WriteEvent(refused);
+    [self notifyState];
+}
+
+- (void)beginSpinGuardingWithRecord:(const ProbeRecord &)rec {
+    using namespace eightball_spin_v9;
+    SpinSelection selection;
+    selection.sidePercent = self.spinSidePercent;
+    selection.verticalPercent = self.spinVerticalPercent;
+    TargetVector target;
+    if (!TryMakeTarget(selection, &target)) {
+        [self refuseSpinBeforeEngageWithReason:@"target_outside_unit_disk" record:rec];
+        return;
+    }
+    self.spinEngageSample = rec.sampleNo;
+    self.spinEngageMonoNs = rec.monotonicNs;
+    self.spinExpectedEnglishAddress = (uintptr_t)rec.englishAddress;
+    self.spinSawPowerActive = NO;
+    self.spinPhase = EightBallSpinPhaseGuarding;
+    if (!self.spinDryRun) V9EngageEnglishGuard(rec.englishAddress, target.x, target.y);
+    const V9SpinGuardSnapshot guard = V9SnapshotSpinGuard();
+    const BOOL active = !self.spinDryRun;
+    NSMutableDictionary *event = V7Event(active ? @"spin_guard_engaged" : @"spin_control_tracking_started");
+    event[@"spinTrialId"] = @(self.spinTrialId);
+    event[@"targetSidePercent"] = @(self.spinSidePercent);
+    event[@"targetVerticalPercent"] = @(self.spinVerticalPercent);
+    event[@"targetX"] = @(target.x);
+    event[@"targetY"] = @(target.y);
+    event[@"targetXBits"] = V7Hex(DoubleBits(target.x));
+    event[@"targetYBits"] = V7Hex(DoubleBits(target.y));
+    event[@"targetMagnitudeSquared"] = @(target.x * target.x + target.y * target.y);
+    event[@"mode"] = active ? @"r3_guarded_spin" : @"spin_control_no_write";
+    event[@"trigger"] = @"first_eligible_inactive_power_sample_after_spin_arm";
+    event[@"baselineEnglishX"] = V7JSONDouble(rec.english.englishX);
+    event[@"baselineEnglishY"] = V7JSONDouble(rec.english.englishY);
+    event[@"baselineEnglishAnimationTargetX"] = V7JSONDouble(rec.english.animateEnglishTargetX);
+    event[@"baselineEnglishAnimationTargetY"] = V7JSONDouble(rec.english.animateEnglishTargetY);
+    event[@"baselineEnglishEnabled"] = V7JSONDouble(rec.english.enabled);
+    event[@"baselineEnglishInputActive"] = V7JSONDouble(rec.english.inputActive);
+    event[@"baselineEnglishSpinLevel"] = V7JSONDouble(rec.english.spinLevel);
+    event[@"baselineEnglishCueCollectionRank"] = V7JSONDouble(rec.english.cueCollectionRank);
+    event[@"sampleNo"] = @(rec.sampleNo);
+    event[@"monotonicNs"] = @(rec.monotonicNs);
+    event[@"wallclockNs"] = @(rec.wallclockNs);
+    event[@"gmAddress"] = V7Hex(rec.gmAddress);
+    event[@"englishAddress"] = V7Hex(rec.englishAddress);
+    event[@"cueAddress"] = V7Hex(rec.cueAddress);
+    event[@"gameMode"] = V7JSONDouble(rec.game.gameMode);
+    event[@"inactivityTimeoutNs"] = @(kV9SpinGuardInactivityTimeoutNs);
+    event[@"writePerformed"] = @NO;
+    event[@"writesIssued"] = @0;
+    event[@"directStoresIssued"] = @0;
+    if (active) V9AddSpinGuardFields(event, guard);
+    self.statusText = active
+        ? [NSString stringWithFormat:@"SPIN GUARD ACTIVE %d/%d - touch/drag game English; guard keeps target", self.spinSidePercent, self.spinVerticalPercent]
+        : [NSString stringWithFormat:@"SPIN CONTROL %d/%d - natural English tracked; no write", self.spinSidePercent, self.spinVerticalPercent];
+    V7WriteEvent(event);
+    [self notifyState];
+}
+
+- (void)cancelSpinWithReason:(NSString *)reason record:(const ProbeRecord *)rec {
+    const BOOL wasReal = !self.spinDryRun;
+    const BOOL released = wasReal ? V9DisengageEnglishGuard() : NO;
+    const V9SpinGuardSnapshot guard = V9SnapshotSpinGuard();
+    _spinTestEnabled = NO;
+    self.spinPhase = EightBallSpinPhaseIdle;
+    self.statusText = [NSString stringWithFormat:@"SPIN CANCELLED - %@; guard released", reason];
+    NSMutableDictionary *cancel = V7Event(@"spin_trial_cancelled");
+    cancel[@"spinTrialId"] = @(self.spinTrialId);
+    cancel[@"targetSidePercent"] = @(self.spinSidePercent);
+    cancel[@"targetVerticalPercent"] = @(self.spinVerticalPercent);
+    cancel[@"stage"] = @"guarding";
+    cancel[@"reason"] = reason;
+    cancel[@"mode"] = wasReal ? @"r3_guarded_spin" : @"spin_control_no_write";
+    cancel[@"spinGuardReleased"] = @(released);
+    cancel[@"sampleNo"] = rec ? @(rec->sampleNo) : @(self.lastSampleNo);
+    cancel[@"monotonicNs"] = rec ? @(rec->monotonicNs) : @(self.lastMonoNs);
+    if (rec) {
+        cancel[@"wallclockNs"] = @(rec->wallclockNs);
+        cancel[@"gmAddress"] = V7Hex(rec->gmAddress);
+        cancel[@"englishAddress"] = V7Hex(rec->englishAddress);
+        cancel[@"cueAddress"] = V7Hex(rec->cueAddress);
+        cancel[@"observedEnglishX"] = V7JSONDouble(rec->english.englishX);
+        cancel[@"observedEnglishY"] = V7JSONDouble(rec->english.englishY);
+        cancel[@"observedPowerMode"] = V7JSONDouble(rec->cue.powerMode);
+    }
+    const BOOL calls = wasReal && guard.callsSeen > 0;
+    cancel[@"writePerformed"] = @(calls);
+    cancel[@"writesIssued"] = @(calls ? guard.inputsReplaced : 0);
+    cancel[@"directStoresIssued"] = @0;
+    if (wasReal) V9AddSpinGuardFields(cancel, guard);
+    V7WriteEvent(cancel);
+    [self notifyState];
+}
+
+- (void)finishSpinWithRecord:(const ProbeRecord &)rec {
+    using namespace eightball_spin_v9;
+    const BOOL wasReal = !self.spinDryRun;
+    const BOOL released = wasReal ? V9DisengageEnglishGuard() : NO;
+    const V9SpinGuardSnapshot guard = V9SnapshotSpinGuard();
+    SpinSelection selection;
+    selection.sidePercent = self.spinSidePercent;
+    selection.verticalPercent = self.spinVerticalPercent;
+    TargetVector target;
+    const BOOL targetValid = TryMakeTarget(selection, &target);
+    double speed = 0.0;
+    double velocityX = 0.0;
+    double velocityY = 0.0;
+    (void)[self cueBallLaunch:rec speed:&speed velocityX:&velocityX velocityY:&velocityY];
+    ProbeBall cueBall;
+    std::memset(&cueBall, 0, sizeof(cueBall));
+    BOOL haveCueBall = NO;
+    const uint64_t count = rec.sampledBalls < (uint64_t)kProbeMaxBalls
+                               ? rec.sampledBalls : (uint64_t)kProbeMaxBalls;
+    for (uint64_t i = 0; i < count; i++) {
+        if (rec.balls[i].number == 0.0) {
+            cueBall = rec.balls[i];
+            haveCueBall = YES;
+            break;
+        }
+    }
+    const double englishX = rec.english.englishX;
+    const double englishY = rec.english.englishY;
+    const double animationTargetX = rec.english.animateEnglishTargetX;
+    const double animationTargetY = rec.english.animateEnglishTargetY;
+    const BOOL englishReadable = std::isfinite(englishX) && std::isfinite(englishY);
+    const BOOL animationReadable = std::isfinite(animationTargetX) && std::isfinite(animationTargetY);
+    const BOOL englishMatches = targetValid && englishReadable &&
+                                std::fabs(englishX - target.x) <= 1e-9 &&
+                                std::fabs(englishY - target.y) <= 1e-9;
+    const BOOL animationMatches = targetValid && animationReadable &&
+                                 std::fabs(animationTargetX - target.x) <= 1e-9 &&
+                                 std::fabs(animationTargetY - target.y) <= 1e-9;
+    const BOOL englishBitsExact = targetValid &&
+                                  DoubleBits(englishX) == DoubleBits(target.x) &&
+                                  DoubleBits(englishY) == DoubleBits(target.y);
+    const BOOL animationBitsExact = targetValid &&
+                                    DoubleBits(animationTargetX) == DoubleBits(target.x) &&
+                                    DoubleBits(animationTargetY) == DoubleBits(target.y);
+    const BOOL calls = wasReal && guard.callsSeen > 0;
+
+    NSMutableDictionary *event = V7Event(@"spin_launch_observed");
+    event[@"spinTrialId"] = @(self.spinTrialId);
+    event[@"targetSidePercent"] = @(self.spinSidePercent);
+    event[@"targetVerticalPercent"] = @(self.spinVerticalPercent);
+    event[@"targetX"] = targetValid ? (id)@(target.x) : (id)[NSNull null];
+    event[@"targetY"] = targetValid ? (id)@(target.y) : (id)[NSNull null];
+    if (targetValid) {
+        event[@"targetXBits"] = V7Hex(DoubleBits(target.x));
+        event[@"targetYBits"] = V7Hex(DoubleBits(target.y));
+    }
+    event[@"mode"] = wasReal ? @"r3_guarded_spin" : @"spin_control_no_write";
+    event[@"triggerSample"] = @(self.spinEngageSample);
+    event[@"launchSample"] = @(rec.sampleNo);
+    event[@"monotonicNs"] = @(rec.monotonicNs);
+    event[@"wallclockNs"] = @(rec.wallclockNs);
+    event[@"nsFromEngage"] = rec.monotonicNs > self.spinEngageMonoNs
+                                ? @(rec.monotonicNs - self.spinEngageMonoNs) : @0;
+    event[@"samplesFromEngage"] = rec.sampleNo >= self.spinEngageSample
+                                     ? @(rec.sampleNo - self.spinEngageSample) : @0;
+    event[@"gmAddress"] = V7Hex(rec.gmAddress);
+    event[@"englishAddress"] = V7Hex(rec.englishAddress);
+    event[@"cueAddress"] = V7Hex(rec.cueAddress);
+    event[@"gameMode"] = V7JSONDouble(rec.game.gameMode);
+    event[@"sawPowerModeActiveWhileGuarding"] = @(self.spinSawPowerActive);
+    event[@"powerAtLaunch"] = V7JSONDouble(rec.cue.power);
+    event[@"powerModeAtLaunch"] = V7JSONDouble(rec.cue.powerMode);
+    event[@"nativeEnglishX"] = V7JSONDouble(englishX);
+    event[@"nativeEnglishY"] = V7JSONDouble(englishY);
+    event[@"nativeEnglishXBits"] = V7Hex(DoubleBits(englishX));
+    event[@"nativeEnglishYBits"] = V7Hex(DoubleBits(englishY));
+    event[@"nativeEnglishErrorX"] = targetValid && englishReadable ? V7JSONDouble(englishX - target.x) : (id)[NSNull null];
+    event[@"nativeEnglishErrorY"] = targetValid && englishReadable ? V7JSONDouble(englishY - target.y) : (id)[NSNull null];
+    event[@"nativeEnglishMatchesRequested"] = @(englishMatches);
+    event[@"nativeEnglishBitsExactRequested"] = @(englishBitsExact);
+    event[@"nativeEnglishAnimationTargetX"] = V7JSONDouble(animationTargetX);
+    event[@"nativeEnglishAnimationTargetY"] = V7JSONDouble(animationTargetY);
+    event[@"nativeEnglishAnimationTargetMatchesRequested"] = @(animationMatches);
+    event[@"nativeEnglishAnimationTargetBitsExactRequested"] = @(animationBitsExact);
+    event[@"nativeEnglishAnimationTime"] = V7JSONDouble(rec.english.animateEnglishTime);
+    event[@"nativeEnglishInputActive"] = V7JSONDouble(rec.english.inputActive);
+    event[@"nativeEnglishEnabled"] = V7JSONDouble(rec.english.enabled);
+    event[@"nativeEnglishInputStart"] = V7JSONDouble(rec.english.inputStart);
+    event[@"nativeEnglishGhostMode"] = V7JSONDouble(rec.english.ghostMode);
+    event[@"nativeEnglishEnteredInputArea"] = V7JSONDouble(rec.english.enteredInputArea);
+    event[@"nativeEnglishNumCurrentTouches"] = V7JSONDouble(rec.english.numCurrentTouches);
+    event[@"nativeEnglishSpinLevelStat"] = V7JSONDouble(rec.english.spinLevel);
+    event[@"nativeEnglishCueCollectionRankStat"] = V7JSONDouble(rec.english.cueCollectionRank);
+    event[@"cueBallSpinX"] = haveCueBall ? V7JSONDouble(cueBall.spinX) : (id)[NSNull null];
+    event[@"cueBallSpinY"] = haveCueBall ? V7JSONDouble(cueBall.spinY) : (id)[NSNull null];
+    event[@"cueBallSpinZ"] = haveCueBall ? V7JSONDouble(cueBall.spinZ) : (id)[NSNull null];
+    event[@"cueBallSpinReadable"] = @(haveCueBall);
+    event[@"launchSpeed"] = @(speed);
+    event[@"launchSpeedSquared"] = @(speed * speed);
+    event[@"cueVelocityX"] = @(velocityX);
+    event[@"cueVelocityY"] = @(velocityY);
+    event[@"launchSpeedThreshold"] = @(kV7LaunchSpeedThreshold);
+    event[@"writePerformed"] = @(calls);
+    event[@"writesIssued"] = @(calls ? guard.inputsReplaced : 0);
+    event[@"directStoresIssued"] = @0;
+    event[@"targetDeliveredCalls"] = @(calls ? guard.callsSeen : 0);
+    event[@"automaticSubstitutions"] = @(calls ? guard.inputsReplaced : 0);
+    event[@"spinGuardReleasedAtLaunch"] = @(released);
+    if (wasReal) V9AddSpinGuardFields(event, guard);
+    if (haveCueBall) {
+        event[@"cueBallPositionX"] = V7JSONDouble(cueBall.positionX);
+        event[@"cueBallPositionY"] = V7JSONDouble(cueBall.positionY);
+        event[@"cueBallVelocitySpinX"] = V7JSONDouble(cueBall.velocityX);
+        event[@"cueBallVelocitySpinY"] = V7JSONDouble(cueBall.velocityY);
+    }
+    V7WriteEvent(event);
+    self.statusText = wasReal && guard.callsSeen > 0
+        ? [NSString stringWithFormat:@"SPIN DONE - %llu native calls redirected; readback %@",
+           (unsigned long long)guard.inputsReplaced,
+           englishMatches ? @"matched" : @"not-at-target"]
+        : (wasReal ? @"SPIN ENDED - no intercepted English call; natural launch tracked"
+                   : @"SPIN CONTROL - natural launch tracked; no write");
+    self.spinPhase = EightBallSpinPhaseIdle;
+    _spinTestEnabled = NO;
+    [self notifyState];
+}
+
+- (void)processSpinRecord:(const ProbeRecord &)rec {
+    if (self.spinPhase == EightBallSpinPhaseIdle) return;
+    if (!_masterEnabled || !_spinTestEnabled) {
+        if (self.spinPhase == EightBallSpinPhaseGuarding) {
+            [self cancelSpinWithReason:@"gate_disabled" record:&rec];
+        } else {
+            _spinTestEnabled = NO;
+            self.spinPhase = EightBallSpinPhaseIdle;
+            [self notifyState];
+        }
+        return;
+    }
+    if (self.spinPhase == EightBallSpinPhaseArmed) {
+        if (![self isEligibleForSpin:rec]) {
+            NSString *reason = rec.cue.powerMode != 0.0
+                ? @"power_is_active_wait_for_release_and_rearm"
+                : @"local_player_turn_or_pointer_not_eligible";
+            [self refuseSpinBeforeEngageWithReason:reason record:rec];
+            return;
+        }
+        [self beginSpinGuardingWithRecord:rec];
+        return;
+    }
+    if (self.spinPhase != EightBallSpinPhaseGuarding) return;
+
+    double speed = 0.0;
+    double velocityX = 0.0;
+    double velocityY = 0.0;
+    if ([self cueBallLaunch:rec speed:&speed velocityX:&velocityX velocityY:&velocityY]) {
+        [self finishSpinWithRecord:rec];
+        return;
+    }
+    if (!V7IsAcceptedPlayMode(rec.game.gameMode) ||
+        rec.playerAddress == 0 || rec.lastPlayerAddress != rec.playerAddress ||
+        rec.game.hasEnteredPlayerTurn == 0.0 || !V7IsPlausibleDataPointer(rec.englishAddress) ||
+        rec.englishAddress != self.spinExpectedEnglishAddress) {
+        [self cancelSpinWithReason:@"eligibility_lost" record:&rec];
+        return;
+    }
+    if (!self.spinDryRun) {
+        const V9SpinGuardSnapshot guard = V9SnapshotSpinGuard();
+        if (!guard.engaged) {
+            [self cancelSpinWithReason:@"guard_disengaged_externally" record:&rec];
+            return;
+        }
+        if (rec.cue.powerMode != 0.0) {
+            self.spinSawPowerActive = YES;
+            gV9SpinGuardLastActivityNs.store(rec.monotonicNs, std::memory_order_relaxed);
+        }
+        const uint64_t lastActivity = gV9SpinGuardLastActivityNs.load(std::memory_order_relaxed);
+        if (lastActivity != 0 && rec.monotonicNs > lastActivity &&
+            rec.monotonicNs - lastActivity > kV9SpinGuardInactivityTimeoutNs) {
+            [self cancelSpinWithReason:@"inactivity_timeout_no_english_call_no_power_activity" record:&rec];
+            return;
+        }
     }
 }
 
@@ -1713,6 +2586,7 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
     const BOOL powerActive = rec.cue.powerMode != 0.0;
     const BOOL risingEdge = powerActive && !self.previousPowerActive;
     self.previousPowerActive = powerActive;
+    [self processSpinRecord:rec];
     [self processPowerRecord:rec];
 
     if (self.phase == EightBallTrialPhaseIdle) return;
@@ -1798,10 +2672,17 @@ static UIColor *V7Color(uint32_t rgb, CGFloat alpha) {
 @property (nonatomic, strong) UISwitch *masterSwitch;
 @property (nonatomic, strong) UISwitch *aimSwitch;
 @property (nonatomic, strong) UISwitch *powerSwitch;
+@property (nonatomic, strong) UISwitch *spinSwitch;
 @property (nonatomic, strong) UISwitch *dryRunSwitch;
 @property (nonatomic, strong) UIButton *powerDownButton;
 @property (nonatomic, strong) UIButton *powerUpButton;
 @property (nonatomic, strong) UILabel *powerValueLabel;
+@property (nonatomic, strong) UIButton *spinSideDownButton;
+@property (nonatomic, strong) UIButton *spinSideUpButton;
+@property (nonatomic, strong) UIButton *spinVerticalDownButton;
+@property (nonatomic, strong) UIButton *spinVerticalUpButton;
+@property (nonatomic, strong) UIButton *spinCenterButton;
+@property (nonatomic, strong) UILabel *spinValueLabel;
 @property (nonatomic, strong) UIButton *targetPrevButton;
 @property (nonatomic, strong) UIButton *targetNextButton;
 @property (nonatomic, strong) UIButton *pocketPrevButton;
@@ -1915,9 +2796,9 @@ static UIColor *V7Color(uint32_t rgb, CGFloat alpha) {
     self.panelView = panel;
     [self.view addSubview:panel];
 
-    // The full v7+v8 form is taller than a landscape phone. Keep the header
-    // and live status pinned, and scroll only the controls between them so
-    // PWR COMMITTED / PWR OVERWRITTEN is always visible during a pull.
+    // The v7+v8+R3 form is taller than a landscape phone. Keep the header and
+    // live status pinned, and scroll only the controls between them so guard
+    // state and the final committed/launch status stay visible.
     UIStackView *rootStack = [[UIStackView alloc] init];
     rootStack.translatesAutoresizingMaskIntoConstraints = NO;
     rootStack.axis = UILayoutConstraintAxisVertical;
@@ -1948,9 +2829,9 @@ static UIColor *V7Color(uint32_t rgb, CGFloat alpha) {
     headerRow.axis = UILayoutConstraintAxisHorizontal;
     headerRow.alignment = UIStackViewAlignmentCenter;
     headerRow.spacing = 8.0;
-    UILabel *title = [self labelWithText:@"8BP POWER + AIM" font:headerFont color:primaryText];
+    UILabel *title = [self labelWithText:@"8BP AIM/POWER/SPIN" font:headerFont color:primaryText];
     [title setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
-    UILabel *version = [self labelWithText:@"v8.2.0" font:versionFont color:accent];
+    UILabel *version = [self labelWithText:@"v8.3.0" font:versionFont color:accent];
     [version setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
     UIButton *close = [UIButton buttonWithType:UIButtonTypeSystem];
     close.translatesAutoresizingMaskIntoConstraints = NO;
@@ -2032,12 +2913,86 @@ static UIColor *V7Color(uint32_t rgb, CGFloat alpha) {
     [powerRow addArrangedSubview:self.powerUpButton];
     [stack addArrangedSubview:powerRow];
 
-    UILabel *powerHint = [self labelWithText:@"R2 GUARD: choose power, Arm, pull down, and HOLD STILL until status says PWR COMMITTED. Release when ready. One initial write; the guard keeps the selected power through release. Control logs natural pulls without writing."
+    UILabel *powerHint = [self labelWithText:@"R2 GUARD: choose power, Arm, pull down, and HOLD STILL until status says PWR COMMITTED. Release when ready. One initial write; the guard keeps the selected power through release. Control logs natural pulls without writing. Power, spin and aim arm one at a time."
                                        font:smallFont
                                       color:secondaryText];
     powerHint.numberOfLines = 0;
     powerHint.lineBreakMode = NSLineBreakByWordWrapping;
     [stack addArrangedSubview:powerHint];
+
+    UILabel *spinSection = [self labelWithText:@"R3 SPIN / ENGLISH" font:sectionFont color:accent];
+    [stack addArrangedSubview:spinSection];
+
+    UIStackView *spinArmRow = [[UIStackView alloc] init];
+    spinArmRow.axis = UILayoutConstraintAxisHorizontal;
+    spinArmRow.alignment = UIStackViewAlignmentCenter;
+    UILabel *spinArmLabel = [self labelWithText:@"Arm next spin / English test" font:rowFont color:primaryText];
+    [spinArmLabel setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
+    UISwitch *spinArm = [[UISwitch alloc] init];
+    spinArm.onTintColor = accent;
+    spinArm.accessibilityLabel = @"Arm next spin and English test";
+    spinArm.accessibilityIdentifier = @"v8.spin.arm";
+    [spinArm addTarget:self action:@selector(spinArmChanged:) forControlEvents:UIControlEventValueChanged];
+    self.spinSwitch = spinArm;
+    [spinArmRow addArrangedSubview:spinArmLabel];
+    [spinArmRow addArrangedSubview:spinArm];
+    [stack addArrangedSubview:spinArmRow];
+
+    UILabel *spinValue = [self labelWithText:@"SIDE  0%   VERT  0%"
+                                        font:[UIFont monospacedSystemFontOfSize:15 weight:UIFontWeightHeavy]
+                                       color:accent];
+    spinValue.textAlignment = NSTextAlignmentCenter;
+    spinValue.accessibilityIdentifier = @"v8.spin.value";
+    self.spinValueLabel = spinValue;
+    [stack addArrangedSubview:spinValue];
+
+    UIStackView *spinSideRow = [[UIStackView alloc] init];
+    spinSideRow.axis = UILayoutConstraintAxisHorizontal;
+    spinSideRow.alignment = UIStackViewAlignmentCenter;
+    spinSideRow.spacing = 6.0;
+    UILabel *spinSideLabel = [self labelWithText:@"SIDE X (- / +)" font:[UIFont systemFontOfSize:12 weight:UIFontWeightSemibold] color:secondaryText];
+    [spinSideLabel setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
+    self.spinSideDownButton = [self stepButtonWithTitle:@"-"
+                                      accessibilityLabel:@"Decrease spin side X by ten percent"
+                                              identifier:@"v8.spin.sideDown"
+                                                  action:@selector(spinSideDownTapped:)];
+    self.spinSideUpButton = [self stepButtonWithTitle:@"+"
+                                    accessibilityLabel:@"Increase spin side X by ten percent"
+                                            identifier:@"v8.spin.sideUp"
+                                                action:@selector(spinSideUpTapped:)];
+    [spinSideRow addArrangedSubview:spinSideLabel];
+    [spinSideRow addArrangedSubview:self.spinSideDownButton];
+    [spinSideRow addArrangedSubview:self.spinSideUpButton];
+    [stack addArrangedSubview:spinSideRow];
+
+    UIStackView *spinVerticalRow = [[UIStackView alloc] init];
+    spinVerticalRow.axis = UILayoutConstraintAxisHorizontal;
+    spinVerticalRow.alignment = UIStackViewAlignmentCenter;
+    spinVerticalRow.spacing = 6.0;
+    UILabel *spinVerticalLabel = [self labelWithText:@"VERTICAL Y (- / +)" font:[UIFont systemFontOfSize:12 weight:UIFontWeightSemibold] color:secondaryText];
+    [spinVerticalLabel setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
+    self.spinVerticalDownButton = [self stepButtonWithTitle:@"-"
+                                         accessibilityLabel:@"Decrease spin vertical Y by ten percent"
+                                                 identifier:@"v8.spin.verticalDown"
+                                                     action:@selector(spinVerticalDownTapped:)];
+    self.spinVerticalUpButton = [self stepButtonWithTitle:@"+"
+                                       accessibilityLabel:@"Increase spin vertical Y by ten percent"
+                                               identifier:@"v8.spin.verticalUp"
+                                                   action:@selector(spinVerticalUpTapped:)];
+    self.spinCenterButton = [self stepButtonWithTitle:@"0"
+                                  accessibilityLabel:@"Reset spin side and vertical to zero"
+                                          identifier:@"v8.spin.center"
+                                              action:@selector(spinCenterTapped:)];
+    [spinVerticalRow addArrangedSubview:spinVerticalLabel];
+    [spinVerticalRow addArrangedSubview:self.spinVerticalDownButton];
+    [spinVerticalRow addArrangedSubview:self.spinVerticalUpButton];
+    [spinVerticalRow addArrangedSubview:self.spinCenterButton];
+    [stack addArrangedSubview:spinVerticalRow];
+
+    UILabel *spinHint = [self labelWithText:@"R3 GUARD: choose a vector on the 10% grid inside the unit disk, then Arm on your turn. Touch/drag the game's English control. Only the exact sampled VisualEnglishControl is interposed; native updateEnglish:/setEnglish: calls are redirected to the selected vector until launch, cancel, master off, or 10 s without activity. No direct memory stores. X+ is native right, Y+ native up; physical TOP/BACK mapping is not yet device-validated. Nonzero cue spin alone does not prove control." font:smallFont color:secondaryText];
+    spinHint.numberOfLines = 0;
+    spinHint.lineBreakMode = NSLineBreakByWordWrapping;
+    [stack addArrangedSubview:spinHint];
 
     UIStackView *dryRunRow = [[UIStackView alloc] init];
     dryRunRow.axis = UILayoutConstraintAxisHorizontal;
@@ -2124,7 +3079,7 @@ static UIColor *V7Color(uint32_t rgb, CGFloat alpha) {
     [pocketRow addArrangedSubview:self.pocketNextButton];
     [stack addArrangedSubview:pocketRow];
 
-    UILabel *hint = [self labelWithText:@"Aim (v7 behavior kept): pick ball and pocket, enable its Arm, then pull. One guide-angle write for an unobstructed direct pot. Aim and power cannot be armed together. Mode 5 or 7, your turn."
+    UILabel *hint = [self labelWithText:@"Aim (v7 behavior kept): pick ball and pocket, enable its Arm, then pull. One guide-angle write for an unobstructed direct pot. Aim, power and spin cannot be armed together. Mode 5 or 7, your turn."
                                    font:smallFont
                                   color:secondaryText];
     hint.numberOfLines = 0;
@@ -2189,9 +3144,14 @@ static UIColor *V7Color(uint32_t rgb, CGFloat alpha) {
     self.masterSwitch.on = experiment.masterEnabled;
     self.aimSwitch.on = experiment.aimTestEnabled;
     self.powerSwitch.on = experiment.powerTestEnabled;
+    self.spinSwitch.on = experiment.spinPhase != EightBallSpinPhaseIdle || experiment.spinTestEnabled;
     self.dryRunSwitch.on = experiment.dryRun;
     self.powerValueLabel.text = [NSString stringWithFormat:@"%d%%", experiment.powerTargetPercent];
     self.powerValueLabel.accessibilityValue = [NSString stringWithFormat:@"%d percent power", experiment.powerTargetPercent];
+    self.spinValueLabel.text = [NSString stringWithFormat:@"SIDE %+d%%   VERT %+d%%",
+                                experiment.spinSidePercent, experiment.spinVerticalPercent];
+    self.spinValueLabel.accessibilityValue = [NSString stringWithFormat:@"Side X %d percent, vertical Y %d percent",
+                                             experiment.spinSidePercent, experiment.spinVerticalPercent];
     self.targetValueLabel.text = [NSString stringWithFormat:@"BALL %d", experiment.targetBallNumber];
     self.targetValueLabel.accessibilityValue = [NSString stringWithFormat:@"Ball %d of 15", experiment.targetBallNumber];
     self.pocketValueLabel.text = V7PocketName(experiment.pocketIndex);
@@ -2199,17 +3159,32 @@ static UIColor *V7Color(uint32_t rgb, CGFloat alpha) {
                                                V7PocketName(experiment.pocketIndex), experiment.pocketIndex + 1];
     const BOOL idle = experiment.phase == EightBallTrialPhaseIdle;
     const BOOL powerIdle = experiment.powerPhase == EightBallPowerPhaseIdle;
-    const BOOL bothIdle = idle && powerIdle;
-    self.aimSwitch.enabled = experiment.masterEnabled && powerIdle && (idle || experiment.aimTestEnabled);
-    self.powerSwitch.enabled = experiment.masterEnabled && idle && (powerIdle || experiment.powerTestEnabled);
-    const BOOL selectionEnabled = experiment.masterEnabled && bothIdle;
+    const BOOL spinIdle = experiment.spinPhase == EightBallSpinPhaseIdle;
+    const BOOL allIdle = idle && powerIdle && spinIdle;
+    self.aimSwitch.enabled = experiment.masterEnabled && powerIdle && spinIdle &&
+                             (idle || experiment.aimTestEnabled);
+    self.powerSwitch.enabled = experiment.masterEnabled && idle && spinIdle &&
+                               (powerIdle || experiment.powerTestEnabled);
+    self.spinSwitch.enabled = experiment.masterEnabled && idle && powerIdle &&
+                              (spinIdle || experiment.spinTestEnabled);
+    const BOOL selectionEnabled = experiment.masterEnabled && allIdle;
     self.powerDownButton.enabled = selectionEnabled && experiment.powerTargetPercent > eightball_power_v8::kMinTargetPercent;
     self.powerUpButton.enabled = selectionEnabled && experiment.powerTargetPercent < eightball_power_v8::kMaxTargetPercent;
     self.targetPrevButton.enabled = selectionEnabled;
     self.targetNextButton.enabled = selectionEnabled;
     self.pocketPrevButton.enabled = selectionEnabled;
     self.pocketNextButton.enabled = selectionEnabled;
-    self.dryRunSwitch.enabled = experiment.masterEnabled && bothIdle;
+    self.spinSideDownButton.enabled = selectionEnabled &&
+        experiment.spinSidePercent > eightball_spin_v9::kMinAxisPercent;
+    self.spinSideUpButton.enabled = selectionEnabled &&
+        experiment.spinSidePercent < eightball_spin_v9::kMaxAxisPercent;
+    self.spinVerticalDownButton.enabled = selectionEnabled &&
+        experiment.spinVerticalPercent > eightball_spin_v9::kMinAxisPercent;
+    self.spinVerticalUpButton.enabled = selectionEnabled &&
+        experiment.spinVerticalPercent < eightball_spin_v9::kMaxAxisPercent;
+    self.spinCenterButton.enabled = selectionEnabled &&
+        (experiment.spinSidePercent != 0 || experiment.spinVerticalPercent != 0);
+    self.dryRunSwitch.enabled = experiment.masterEnabled && allIdle;
     self.statusLabel.text = experiment.statusText ?: @"";
 }
 
@@ -2237,6 +3212,41 @@ static UIColor *V7Color(uint32_t rgb, CGFloat alpha) {
 - (void)powerUpTapped:(UIButton *)sender {
     (void)sender;
     [self.experiment stepPowerTargetBy:1];
+    [self refreshUI];
+}
+
+- (void)spinArmChanged:(UISwitch *)sender {
+    self.experiment.spinTestEnabled = sender.isOn;
+    [self refreshUI];
+}
+
+- (void)spinSideDownTapped:(UIButton *)sender {
+    (void)sender;
+    [self.experiment stepSpinSideBy:-1];
+    [self refreshUI];
+}
+
+- (void)spinSideUpTapped:(UIButton *)sender {
+    (void)sender;
+    [self.experiment stepSpinSideBy:1];
+    [self refreshUI];
+}
+
+- (void)spinVerticalDownTapped:(UIButton *)sender {
+    (void)sender;
+    [self.experiment stepSpinVerticalBy:-1];
+    [self refreshUI];
+}
+
+- (void)spinVerticalUpTapped:(UIButton *)sender {
+    (void)sender;
+    [self.experiment stepSpinVerticalBy:1];
+    [self refreshUI];
+}
+
+- (void)spinCenterTapped:(UIButton *)sender {
+    (void)sender;
+    [self.experiment resetSpinTarget];
     [self refreshUI];
 }
 
