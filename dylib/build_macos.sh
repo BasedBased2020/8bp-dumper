@@ -1,4 +1,5 @@
 #!/bin/bash
+# Build v8.9.0 NATIVE FORECAST EXPERIMENTAL: compiles the in-process bridge for live moving-ball forecasts and keeps the fitted pre-shot engine. NOT yet device-tested. Prior v8.8.3 notes follow.
 # Build v8.8.3 Engineered Guidelines: the same one opt-in read-only switch shows the current forecast for local Player One's live cue interval, including ordinary aiming with powerMode zero and the slider pull. A zero sampled power gets an explicitly labelled aim-only preview; positive sampled power uses that measured value in the rollout. Potted state-4 balls wholly outside the rails no longer hold the aim gate; live transitions still do. Retained stopped-ball trails are never painted, each draw starts with an explicit clear, live-mode exit drops copied frames, and a watchdog withdraws the overlay without fresh samples. Rest circles use the exact final path point for completed on-table stops only. Measured cushion physics, R3 spin/English, R2 power, retained v7 aim, R4F calibration and all game-write protections are unchanged; forecast accuracy is still approximate.
 # Needs macOS + Xcode command-line tools. No Theos required.
 set -euo pipefail
@@ -17,6 +18,7 @@ xcrun --sdk iphoneos clang++ \
   Probe.mm \
   AimSolveOverlay.mm \
   TableAnalysisOverlay.mm \
+  NativeForecastBridge.mm \
   -framework Foundation \
   -framework UIKit \
   -framework CoreGraphics \

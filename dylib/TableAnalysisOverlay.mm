@@ -10,6 +10,7 @@
 
 #include "TableAnalysis.h"
 #include "TrajectoryPrediction.h"
+#include "NativeForecastBridge.h"
 #include "EngineeredGuidelines.h"
 #include "TrajectorySurface.h"
 #include "ProbeLayout.h"
@@ -73,7 +74,9 @@ static BOOL gR4PredictionEnabled = NO;
 static BOOL gR4LastSampleWasLiveMatch = NO;
 static int gR4ForecastCountdown = 0;
 static BOOL gR4ForecastWasActive = NO;
+static BOOL gR4ForecastNative = NO;
 static eightball_r4::TrajectoryForecast gR4Forecast = {};
+static eightball_r4::TrajectoryForecast gR4NativeCandidate = {};
 static int gR4GuidelinesCountdown = 0;
 static BOOL gR4GuidelinesWasValid = NO;
 static eightball_r4::PreShotForecast gR4Guidelines = {};
@@ -220,6 +223,8 @@ static NSMutableDictionary *R4SummaryFields(const eightball_r4::Analysis &a,
     return [@{
         @"summaryKind": kind ?: @"periodic",
         @"sampleNo": @(a.sampleNo),
+        @"forecastBackend": gR4ForecastNative ? @"native_experimental_device_unvalidated" : @"fitted_approximate",
+        @"nativeBridgeFailure": [NSString stringWithUTF8String:eightball_native::LastFailure()],
         @"monotonicNs": @(a.monotonicNs),
         @"lastValidSampleNo": @(a.lastValidSampleNo),
         @"lastValidMonoNs": @(a.lastValidMonoNs),
@@ -759,6 +764,8 @@ static void R4ResetRuntimeState(void) {
     gR4Analyzer.Reset();
     gR4LastSampleWasLiveMatch = NO;
     std::memset(&gR4Forecast, 0, sizeof(gR4Forecast));
+    std::memset(&gR4NativeCandidate, 0, sizeof(gR4NativeCandidate));
+    gR4ForecastNative = NO;
     std::memset(&gR4Guidelines, 0, sizeof(gR4Guidelines));
     std::memset(&gR4GuidelinesCandidate, 0, sizeof(gR4GuidelinesCandidate));
     std::memset(&gR4SurfaceProjection, 0, sizeof(gR4SurfaceProjection));
@@ -1280,7 +1287,10 @@ NSString *EightBallR4StatusLine(void) {
         if (!f.valid) {
             return [NSString stringWithFormat:@"Engineered Guidelines LIVE - %@. Observed trails shown; live forecast unavailable (mask %u). Pre-shot paths cleared.", body, f.problems];
         }
-        return [NSString stringWithFormat:@"Engineered Guidelines LIVE - %@. Observed trails and live forecast only: %d paths, %d pocket candidate(s), %d unresolved.", body, f.pathCount, f.pocketCandidateCount, f.unresolvedCount];
+        if (gR4ForecastNative) {
+            return [NSString stringWithFormat:@"Engineered Guidelines LIVE — NATIVE EXPERIMENTAL, device-unvalidated — %@. Native observed-state rollout: %d paths, %d pocket candidate(s), %d unresolved. Pre-shot remains approximate.", body, f.pathCount, f.pocketCandidateCount, f.unresolvedCount];
+        }
+        return [NSString stringWithFormat:@"Engineered Guidelines LIVE - %@. Fitted APPROXIMATE fallback (%s): %d paths, %d pocket candidate(s), %d unresolved.", body, eightball_native::LastFailure(), f.pathCount, f.pocketCandidateCount, f.unresolvedCount];
     }
     if (gR4Guidelines.valid) {
         if (gR4Guidelines.aimOnlyPreview) {
@@ -1347,10 +1357,19 @@ void EightBallR4ProcessRecord(const ProbeRecord &rec) {
             (a.warnings & eightball_r4::kWarningBallOutsidePlayingArea) == 0;
         if (!inputReady || a.movingBallCount == 0) {
             std::memset(&gR4Forecast, 0, sizeof(gR4Forecast));
+            gR4ForecastNative = NO;
             gR4ForecastCountdown = 0;
             gR4ForecastWasActive = NO;
         } else if (gR4ForecastCountdown <= 0) {
-            eightball_r4::PredictTrajectories(a, &gR4Forecast);
+            // Native first for the moving-ball forecast only. The untouched
+            // fitted pre-shot engine remains below and is still approximate.
+            if (eightball_native::PredictLive(a, snapshot, &gR4NativeCandidate)) {
+                gR4Forecast = gR4NativeCandidate;
+                gR4ForecastNative = YES;
+            } else {
+                eightball_r4::PredictTrajectories(a, &gR4Forecast);
+                gR4ForecastNative = NO;
+            }
             gR4ForecastCountdown = kR4ForecastRefreshSamples - 1;
             if (gR4Forecast.valid && !gR4ForecastWasActive) {
                 gR4ForecastWasActive = YES;
@@ -1361,6 +1380,7 @@ void EightBallR4ProcessRecord(const ProbeRecord &rec) {
         }
     } else {
         std::memset(&gR4Forecast, 0, sizeof(gR4Forecast));
+        gR4ForecastNative = NO;
         gR4ForecastCountdown = 0;
         gR4ForecastWasActive = NO;
     }
