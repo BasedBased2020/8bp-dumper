@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build v8.8.1 Engineered Guidelines: the same one opt-in read-only switch uses a measured impulsive cushion spin response and shows only the forecast for the current aiming state. Aim or power changes replace it; release, motion, turns, invalid input and switch-off clear it. Enlarged identity-coloured endpoint markers and legal/illegal pocket rings are unchanged. R3 spin/English, R2 power, retained v7 aim, R4F calibration and all game-write protections are unchanged.
+# Build v8.8.2 Engineered Guidelines: the same one opt-in read-only switch shows the current forecast for local Player One's entire live cue interval, including ordinary aiming with powerMode zero and the slider pull. A zero sampled power gets an explicitly labelled aim-only preview; positive sampled power uses that measured value in the rollout. Aim or power changes replace the forecast; launch, release, opponent ownership, motion, turns, invalid input and switch-off clear it. Measured cushion physics, enlarged identity-coloured endpoint markers, legal/illegal pocket rings, R3 spin/English, R2 power, retained v7 aim, R4F calibration and all game-write protections are unchanged.
 # Needs macOS + Xcode command-line tools. No Theos required.
 set -euo pipefail
 cd "$(dirname "$0")"

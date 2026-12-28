@@ -179,6 +179,162 @@ static void TestZeroPowerAllBallsResting() {
     CHECK(std::memcmp(&f, &g, sizeof(f)) == 0);
 }
 
+// Frozen raw-telemetry boundaries from the four supplied 56.36.1 traces.
+// powerMode is deliberately absent: it is zero on ordinary local aiming and
+// one only for slider interaction, so it cannot decide ownership or visibility.
+static void TestPlayerOneCueOwnershipBoundaries() {
+    struct RawBoundary {
+        const char *trace;
+        int sample;
+        double mode;
+        double entered;
+        double cueEnabled;
+        double aimEnabled;
+        double inputActive;
+        bool visible;
+    };
+    static const RawBoundary boundaries[] = {
+        // Menus and loading screens: partial racks, rejected snapshots or
+        // unaccepted modes are never eligible even with cue flags asserted.
+        {"T1", 693, 12, 1, 1, 1, 1, false},
+        {"T4", 1032, 12, 1, 1, 1, 1, false},
+        {"T4", 1, -1, 0, 0, 0, 0, false},
+        {"T3", 211, 16, 1, 0, 1, 0, false},
+        // Local ordinary aiming and local slider pulls (pm 0, then pm 1):
+        // the live cue flags are identical, so both stay visible.
+        {"T4", 2966, 7, 1, 1, 1, 1, true},
+        {"T4", 4366, 7, 1, 1, 1, 1, true},
+        {"T4", 3277, 7, 1, 1, 1, 1, true},
+        {"T4", 4367, 7, 1, 0, 1, 0, false},
+        {"T3", 610, 7, 1, 1, 1, 1, true},
+        {"T3", 831, 7, 1, 1, 1, 1, true},
+        {"T3", 834, 7, 1, 0, 1, 0, false},
+        {"T3", 1326, 7, 1, 1, 1, 1, true},
+        {"T3", 1759, 7, 1, 0, 1, 0, false},
+        {"T3", 2134, 7, 1, 1, 1, 1, true},
+        {"T3", 2367, 7, 1, 1, 1, 1, true},
+        {"T3", 3030, 7, 1, 1, 1, 1, true},
+        {"T1", 2199, 5, 1, 1, 1, 1, true},
+        {"T1", 2849, 7, 1, 1, 1, 1, true},
+        {"T1", 4640, 7, 1, 1, 1, 1, true},
+        {"T1", 4644, 7, 1, 0, 1, 0, false},
+        {"T1", 5446, 7, 1, 1, 1, 1, true},
+        {"T1", 5916, 7, 1, 0, 1, 0, false},
+        {"T1", 6836, 7, 1, 1, 1, 1, true},
+        // Opponent turns keep en/aimEnabled/inputActive all asserted while
+        // their cue moves and pulls. Local ownership is the deciding bit.
+        {"T4", 4746, 7, 0, 1, 1, 1, false},
+        {"T4", 4822, 7, 0, 1, 1, 1, false},
+        {"T4", 5478, 7, 0, 1, 1, 1, false},
+        {"T4", 6142, 7, 0, 1, 1, 1, false},
+        {"T4", 6248, 7, 0, 0, 1, 0, false},
+        {"T4", 7000, 7, 0, 1, 1, 1, false},
+        {"T3", 1305, 7, 0, 1, 1, 1, false},
+        {"T3", 1252, 7, 0, 1, 1, 1, false},
+        {"T1", 4666, 7, 0, 1, 1, 1, false},
+        {"T1", 4699, 7, 0, 1, 1, 1, false},
+        {"T1", 6281, 7, 0, 1, 1, 1, false},
+        {"T1", 8111, 7, 0, 1, 1, 1, false},
+    };
+    for (size_t i = 0; i < sizeof(boundaries) / sizeof(boundaries[0]); i++) {
+        const RawBoundary &b = boundaries[i];
+        const bool got = GuidelinePlayerOneIsUsingCue(
+            b.mode, b.entered, b.cueEnabled, b.aimEnabled, b.inputActive);
+        CHECK(got == b.visible);
+        if (got != b.visible) std::printf("  boundary %s s%d\n", b.trace, b.sample);
+    }
+    CHECK(GuidelinePlayerOneIsUsingCue(5, 1, 1, 1, 1));
+    CHECK(!GuidelinePlayerOneIsUsingCue(6, 1, 1, 1, 1));
+    CHECK(!GuidelinePlayerOneIsUsingCue(7.01, 1, 1, 1, 1));
+    CHECK(!GuidelinePlayerOneIsUsingCue(NAN, 1, 1, 1, 1));
+    CHECK(!GuidelinePlayerOneIsUsingCue(7, NAN, 1, 1, 1));
+    CHECK(!GuidelinePlayerOneIsUsingCue(7, 1, NAN, 1, 1));
+    CHECK(!GuidelinePlayerOneIsUsingCue(7, 1, 1, NAN, 1));
+    CHECK(!GuidelinePlayerOneIsUsingCue(7, 1, 1, 1, NAN));
+    CHECK(!GuidelinePlayerOneIsUsingCue(7, 1, 1, 1, 0));
+    CHECK(!GuidelinePlayerOneIsUsingCue(7, 1, 1, 0, 1));
+    CHECK(!GuidelinePlayerOneIsUsingCue(7, 1, 0, 1, 1));
+    CHECK(!GuidelinePlayerOneIsUsingCue(INFINITY, 1, 1, 1, 1));
+}
+
+static void TestAimPreviewPowerIsExplicitAndSeparateFromPhysics() {
+    bool preview = true;
+    CHECK(kGuidelineAimOnlyPreviewPower > 0.0 && kGuidelineAimOnlyPreviewPower <= 1.0);
+    CHECK(GuidelineRolloutPower(0.0, &preview) == kGuidelineAimOnlyPreviewPower);
+    CHECK(preview);
+    preview = false;
+    CHECK(GuidelineRolloutPower(-0.0, &preview) == kGuidelineAimOnlyPreviewPower);
+    CHECK(preview);
+
+    // Even a sampled power numerically equal to the preview effort is real
+    // sampled power, not a preview. Positive, negative and out-of-range values
+    // are passed through for the physical rollout/validator to handle.
+    static const double sampled[] = {0.0001, 0.019601, 0.25, 0.5, 1.0, -0.1, 1.1};
+    for (size_t i = 0; i < sizeof(sampled) / sizeof(sampled[0]); i++) {
+        preview = true;
+        CHECK(GuidelineRolloutPower(sampled[i], &preview) == sampled[i]);
+        CHECK(!preview);
+    }
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double inf = std::numeric_limits<double>::infinity();
+    preview = true;
+    CHECK(std::isnan(GuidelineRolloutPower(nan, &preview)) && !preview);
+    preview = true;
+    CHECK(std::isinf(GuidelineRolloutPower(inf, &preview)) && !preview);
+    CHECK(GuidelineRolloutPower(0.0, NULL) == kGuidelineAimOnlyPreviewPower);
+
+    // The pure predictor remains exact at sampled zero power.
+    Snapshot s = Empty();
+    AddBall(s, 0, -60.0, 0.0);
+    AddBall(s, 1, 20.0, 30.0);
+    AddBall(s, 9, -20.0, -30.0);
+    const Analysis a = Analyze(s);
+    const PreShotForecast zero = Predict(a, 0.0, 0.0);
+    CHECK(zero.valid && zero.completed && zero.movingPathCount == 0);
+    CHECK(zero.power == 0.0 && zero.sampledPower == 0.0 && !zero.aimOnlyPreview);
+    CHECK(zero.launchSpeed == 0.0);
+
+    // Display wiring (mirrors the producer): ordinary aiming at sampled zero
+    // gets a nonzero, direction-sensitive preview while retaining provenance.
+    preview = false;
+    const double previewPower = GuidelineRolloutPower(0.0, &preview);
+    PreShotForecast shown = Predict(a, 0.0, previewPower);
+    shown.sampledPower = 0.0;
+    shown.aimOnlyPreview = preview;
+    CHECK(shown.valid && shown.completed && shown.movingPathCount == 1);
+    CHECK(shown.power == kGuidelineAimOnlyPreviewPower && shown.sampledPower == 0.0);
+    CHECK(shown.aimOnlyPreview);
+    CHECK(shown.launchSpeed == GuidelineLaunchSpeed(kGuidelineAimOnlyPreviewPower));
+    CHECK(shown.paths[0].hasPath && shown.paths[0].pointCount >= 2);
+    CHECK(shown.paths[0].end.x > a.tracks[0].x);
+    const PreShotForecast aimedElsewhere = Predict(a, 0.20, previewPower);
+    CHECK(aimedElsewhere.valid && aimedElsewhere.movingPathCount == 1);
+    CHECK(Distance(shown.paths[0].end, aimedElsewhere.paths[0].end) > 1.0);
+
+    // Any positive sampled power replaces the preview with that actual value.
+    preview = true;
+    const double weakPower = GuidelineRolloutPower(0.10, &preview);
+    PreShotForecast weak = Predict(a, 0.0, weakPower);
+    weak.sampledPower = 0.10;
+    weak.aimOnlyPreview = preview;
+    CHECK(weak.valid && weak.movingPathCount == 1 && !weak.aimOnlyPreview);
+    CHECK(weak.power == 0.10 && weak.sampledPower == 0.10);
+    CHECK(weak.launchSpeed == GuidelineLaunchSpeed(0.10));
+    CHECK(weak.launchSpeed < shown.launchSpeed);
+    CHECK(Distance(weak.paths[0].end, shown.paths[0].end) > 1.0);
+
+    // Whole-frame copy retains both values; clearing removes the preview too.
+    PreShotForecast display = {};
+    CHECK(CommitValidGuidelineForecast(&display, &shown));
+    CHECK(display.power == kGuidelineAimOnlyPreviewPower && display.sampledPower == 0.0);
+    CHECK(display.aimOnlyPreview && display.movingPathCount == 1);
+    CHECK(CommitValidGuidelineForecast(&display, &weak));
+    CHECK(display.power == 0.10 && display.sampledPower == 0.10 && !display.aimOnlyPreview);
+    CHECK(!CommitValidGuidelineForecast(&display, NULL));
+    CHECK(!display.valid && display.power == 0.0 && display.sampledPower == 0.0);
+    CHECK(!display.aimOnlyPreview);
+}
+
 static void TestRollingCueKeepsUnstruckBallsResting() {
     Snapshot s = Empty();
     AddBall(s, 0, -60.0, 0.0);
@@ -679,6 +835,8 @@ int main() {
     TestLaunchRelationAndConstants();
     TestEndpointMarkerPolicy();
     TestZeroPowerAllBallsResting();
+    TestPlayerOneCueOwnershipBoundaries();
+    TestAimPreviewPowerIsExplicitAndSeparateFromPhysics();
     TestRollingCueKeepsUnstruckBallsResting();
     TestCollisionAwakensObjectAndEndsAtRest();
     TestRejectedInputClearsEveryResult();

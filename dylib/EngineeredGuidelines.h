@@ -69,6 +69,9 @@ enum GuidelineOutcome {
 #ifndef EIGHTBALL_EG_HORIZON
 #define EIGHTBALL_EG_HORIZON 15.0
 #endif
+#ifndef EIGHTBALL_EG_AIM_PREVIEW_POWER
+#define EIGHTBALL_EG_AIM_PREVIEW_POWER 0.50
+#endif
 static const double kGuidelineLaunchScale = EIGHTBALL_EG_LAUNCH_SCALE;
 static const double kGuidelineLaunchOffset = EIGHTBALL_EG_LAUNCH_OFFSET;
 static const double kGuidelineSlideDecel = EIGHTBALL_EG_SLIDE_DECEL;
@@ -86,6 +89,9 @@ static const double kGuidelineInitialSurfaceSpeed = EIGHTBALL_EG_INITIAL_SURFACE
 static const double kGuidelineMaxLaunchSpeed = EIGHTBALL_EG_MAX_LAUNCH_SPEED;
 static const double kGuidelineHorizon = EIGHTBALL_EG_HORIZON;
 static const int kGuidelineMaxSteps = (int)(kGuidelineHorizon / kForecastStepSeconds);
+static const double kGuidelineAimOnlyPreviewPower = EIGHTBALL_EG_AIM_PREVIEW_POWER;
+static_assert(EIGHTBALL_EG_AIM_PREVIEW_POWER > 0.0 && EIGHTBALL_EG_AIM_PREVIEW_POWER <= 1.0,
+              "aim-only preview power must be a positive sampled-power range value");
 
 // Render measurements in UIKit points for the v8.8.0 overlay. They are kept
 // here, beside the pure marker policy, so telemetry and drawing share one
@@ -110,6 +116,41 @@ inline double GuidelineLaunchSpeed(double power) {
     return speed > kGuidelineMaxLaunchSpeed ? kGuidelineMaxLaunchSpeed : speed;
 }
 
+// Raw aiming telemetry (four supplied traces) separates two questions that
+// v8.8.1 had merged. hasEnteredPlayerTurn is nonzero only for the local
+// player's turns; it is zero on opponent turns even when the visual cue is
+// driven by the opponent AI. cue.powerMode, by contrast, is zero throughout
+// ordinary local aiming and becomes one when the release slider is touched.
+// Cue.enabled, cue.aimEnabled and cue.inputActive are all on for local aiming
+// before that touch and drop together at launch. Gate on the player's live cue,
+// never on the power slider or the power value.
+inline bool GuidelinePlayerOneIsUsingCue(double gameMode,
+                                         double hasEnteredPlayerTurn,
+                                         double cueEnabled,
+                                         double aimEnabled,
+                                         double inputActive) {
+    if (!std::isfinite(gameMode) || (gameMode != 5.0 && gameMode != 7.0)) return false;
+    const bool localTurn = std::isfinite(hasEnteredPlayerTurn) && hasEnteredPlayerTurn != 0.0;
+    const bool cueEnabledNow = std::isfinite(cueEnabled) && cueEnabled != 0.0;
+    const bool aimEnabledNow = std::isfinite(aimEnabled) && aimEnabled != 0.0;
+    const bool inputActiveNow = std::isfinite(inputActive) && inputActive != 0.0;
+    return localTurn && cueEnabledNow && aimEnabledNow && inputActiveNow;
+}
+
+// A sampled power of zero really is a zero-speed shot, so the physics rollout
+// keeps its exact zero-speed behaviour. The display needs a direction before
+// the player touches the release slider, though; it uses this explicitly
+// labelled aim-only preview effort until a positive sampled power exists.
+// Non-finite and out-of-range inputs pass through unchanged for rejection.
+inline double GuidelineRolloutPower(double sampledPower, bool *usesAimOnlyPreview) {
+    if (usesAimOnlyPreview) *usesAimOnlyPreview = false;
+    if (std::isfinite(sampledPower) && sampledPower == 0.0) {
+        if (usesAimOnlyPreview) *usesAimOnlyPreview = true;
+        return kGuidelineAimOnlyPreviewPower;
+    }
+    return sampledPower;
+}
+
 struct PreShotForecast {
     bool valid;
     bool completed;
@@ -117,7 +158,11 @@ struct PreShotForecast {
     uint32_t problems;
     uint64_t sampleNo;
     double aimRadians;
+    // power is the rollout input (sampled or labelled preview). sampledPower
+    // and aimOnlyPreview keep the measured input and the substitution distinct.
     double power;
+    double sampledPower;
+    bool aimOnlyPreview;
     double launchSpeed;
     int onTableCount;
     int pathCount;
@@ -198,6 +243,8 @@ inline void PredictEngineeredGuidelines(const Analysis &analysis,
     output->sampleNo = analysis.sampleNo;
     output->aimRadians = aimRadians;
     output->power = power;
+    output->sampledPower = power;
+    output->aimOnlyPreview = false;
     uint32_t problems = kForecastProblemNone;
     if (!analysis.snapshotValid) problems |= kForecastProblemSnapshot;
     if (!analysis.geometryValid || !IsValidTableGeometry(analysis.geometry)) {
