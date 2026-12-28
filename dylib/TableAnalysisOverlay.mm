@@ -46,6 +46,7 @@ enum {
     kR4ProjectionProblemNoYAxis = 1u << 2,
     kR4ProjectionProblemConversion = 1u << 3,
     kR4ProjectionProblemDegenerate = 1u << 4,
+    kR4ProjectionProblemNoSurfaceView = 1u << 5,
 };
 
 struct R4PropertiesLayout {
@@ -539,6 +540,9 @@ static void R4PublishViewAndPanel(BOOL notifyPanel) {
 // signature to the compiler; no method is added or replaced at runtime.
 @interface NSObject (R4CocosWindowPoint)
 - (CGPoint)convertToWindowSpace:(CGPoint)point;
+// convertToUI: produces points in this view's bounds, not UIKit window points.
++ (id)sharedDirector;
+- (id)openGLView;
 @end
 
 static NSArray<NSString *> *R4ProjectionProblemNames(uint32_t bits) {
@@ -548,7 +552,18 @@ static NSArray<NSString *> *R4ProjectionProblemNames(uint32_t bits) {
     if (bits & kR4ProjectionProblemNoYAxis) [names addObject:@"no_y_axis_scale"];
     if (bits & kR4ProjectionProblemConversion) [names addObject:@"window_conversion_failed"];
     if (bits & kR4ProjectionProblemDegenerate) [names addObject:@"degenerate_screen_projection"];
+    if (bits & kR4ProjectionProblemNoSurfaceView) [names addObject:@"game_surface_view_unavailable"];
     return names;
+}
+
+static UIView *R4GameSurfaceView(void) {
+    Class directorClass = NSClassFromString(@"CCDirector");
+    if (!directorClass) return nil;
+    id director = [(id)directorClass sharedDirector];
+    if (!director) return nil;
+    id surface = [director openGLView];
+    if (!surface || ![surface isKindOfClass:[UIView class]]) return nil;
+    return (UIView *)surface;
 }
 
 static bool R4ReadVisualField(uintptr_t address, uint64_t offset, void *out, size_t size) {
@@ -560,9 +575,11 @@ static bool R4ReadVisualField(uintptr_t address, uint64_t offset, void *out, siz
 // The model and recorded data stay in physics coordinates. The game has
 // already placed each ball's visual node at origin + axisScale * physics.
 // Read that current layout, then ask the node's parent to convert the three
-// parent-space basis samples to window points through the live Cocos
-// transform. The parent conversion is a read of the rendered layout; this
-// translation unit still performs no explicit game-memory store.
+// parent-space basis samples through the live Cocos transform. CCNode's
+// "window space" result is in CCDirector.openGLView.bounds coordinates (the
+// render surface), which on a viewport-scaled device is not UIKit window space.
+// Let UIKit convert those surface points to a window and then to our overlay.
+// This translation unit still performs no explicit game-memory store.
 static uint32_t R4RefreshSurfaceProjection(const ProbeRecord &rec) {
     uint32_t problems = 0;
     bool haveOrigin = false;
@@ -618,15 +635,20 @@ static uint32_t R4RefreshSurfaceProjection(const ProbeRecord &rec) {
     if (!haveOrigin || parentAddress == 0) problems |= kR4ProjectionProblemNoAttachedVisual;
     if (!haveScaleX) problems |= kR4ProjectionProblemNoXAxis;
     if (!haveScaleY) problems |= kR4ProjectionProblemNoYAxis;
+    UIView *const surfaceView = R4GameSurfaceView();
+    if (!gR4MapView || !surfaceView) problems |= kR4ProjectionProblemNoSurfaceView;
     eightball_r4::SurfaceProjection next = {};
     if (problems == 0) {
         id parent = (__bridge id)(void *)parentAddress;
-        const CGPoint windowZero = [parent convertToWindowSpace:CGPointMake((CGFloat)originX, (CGFloat)originY)];
-        const CGPoint windowX = [parent convertToWindowSpace:CGPointMake((CGFloat)(originX + scaleX), (CGFloat)originY)];
-        const CGPoint windowY = [parent convertToWindowSpace:CGPointMake((CGFloat)originX, (CGFloat)(originY + scaleY))];
-        const CGPoint viewZero = gR4MapView ? [gR4MapView convertPoint:windowZero fromView:nil] : windowZero;
-        const CGPoint viewX = gR4MapView ? [gR4MapView convertPoint:windowX fromView:nil] : windowX;
-        const CGPoint viewY = gR4MapView ? [gR4MapView convertPoint:windowY fromView:nil] : windowY;
+        const CGPoint surfaceZero = [parent convertToWindowSpace:CGPointMake((CGFloat)originX, (CGFloat)originY)];
+        const CGPoint surfaceX = [parent convertToWindowSpace:CGPointMake((CGFloat)(originX + scaleX), (CGFloat)originY)];
+        const CGPoint surfaceY = [parent convertToWindowSpace:CGPointMake((CGFloat)originX, (CGFloat)(originY + scaleY))];
+        const CGPoint windowZero = [surfaceView convertPoint:surfaceZero toView:nil];
+        const CGPoint windowX = [surfaceView convertPoint:surfaceX toView:nil];
+        const CGPoint windowY = [surfaceView convertPoint:surfaceY toView:nil];
+        const CGPoint viewZero = [gR4MapView convertPoint:windowZero fromView:nil];
+        const CGPoint viewX = [gR4MapView convertPoint:windowX fromView:nil];
+        const CGPoint viewY = [gR4MapView convertPoint:windowY fromView:nil];
         const bool converted = std::isfinite(viewZero.x) && std::isfinite(viewZero.y) &&
             std::isfinite(viewX.x) && std::isfinite(viewX.y) &&
             std::isfinite(viewY.x) && std::isfinite(viewY.y);
@@ -656,7 +678,12 @@ static uint32_t R4RefreshSurfaceProjection(const ProbeRecord &rec) {
         fields[@"ballVisualOriginOffset"] = @"0x08";
         fields[@"ccNodePositionOffset"] = @"0x298";
         fields[@"ccNodeParentOffset"] = @"0x2e0";
-        fields[@"conversion"] = @"existing_CCNode_convertToWindowSpace_then_overlay_window_to_view";
+        fields[@"conversion"] = @"existing_CCNode_convertToWindowSpace_surface_bounds_then_UIKit_surface_to_game_window_to_overlay";
+        if (surfaceView) {
+            fields[@"surfaceViewClass"] = NSStringFromClass([surfaceView class]);
+            fields[@"surfaceBounds"] = NSStringFromCGRect(surfaceView.bounds);
+            fields[@"surfaceFrameInItsWindow"] = NSStringFromCGRect([surfaceView convertRect:surfaceView.bounds toView:nil]);
+        }
         if (problems == 0) {
             fields[@"xx"] = @(next.xx);
             fields[@"xy"] = @(next.xy);
@@ -739,12 +766,12 @@ void EightBallR4Configure(NSString *directory, NSString *stamp, uint64_t session
             @"pocketCaptureRadius": @(eightball_r4::kForecastPocketCaptureRadius),
         },
         @"predictionCalibration": @"one_56.36.1_device_trace_offline_only; experimental_short_horizon_not_calibrated_probabilities",
-        @"renderPolicy": @"full_screen_transparent_overlay_on_the_game_table; sampled_physics_projected_through_current_ball_visual_layout_then_CCNode_parent_to_window; no_floating_self_scaled_map",
+        @"renderPolicy": @"full_screen_transparent_overlay_on_the_game_table; sampled_physics_projected_through_current_ball_visual_layout_then_CCNode_parent_to_surface_bounds_then_UIKit_view_coordinate_conversion; no_floating_self_scaled_map",
         @"renderObserved": @"recent observed trail points only; segments broken by the existing analyzer on gaps and resets",
         @"renderForecast": @"opt-in forecast output only; 15 second / 10 Hz model unchanged; no probability markers or labels on the table",
         @"renderLineStyles": @{@"cue0": @"solid", @"solids1to7": @"solid", @"eight8": @"solid", @"stripes9to15": @"dashed"},
         @"renderPalette": @{@"cue0": @"0xf4f4ec", @"solidsAndStripes": @[@"0xf2c94c", @"0x3478e5", @"0xe5484d", @"0x9652d1", @"0xf08b32", @"0x2fa35b", @"0x9a3344"], @"eight8": @"0x121820"},
-        @"renderProjectionSource": @"sampled Ball+0x18 visualBall; Ball+0x08 rendered origin; visualBall position +0x298; visualBall parent +0x2e0; parent convertToWindowSpace: then overlay window-to-view conversion",
+        @"renderProjectionSource": @"sampled Ball+0x18 visualBall; Ball+0x08 rendered origin; visualBall position +0x298; visualBall parent +0x2e0; parent convertToWindowSpace: gives CCDirector.openGLView bounds points; UIKit converts surface-to-window then overlay-window-to-view",
         @"renderProjectionRefresh": @"every enabled sample; invalid or degenerate conversion clears all strokes until a later valid sample",
         @"onInvalidSnapshot": @"clear on-table strokes; discard live tracks and forecast; no stale positions",
         @"onInvalidGeometry": @"clear on-table strokes and forecast; do not reuse previous rectangle",
