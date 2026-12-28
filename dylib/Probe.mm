@@ -541,11 +541,11 @@ static void WriteSessionInfo(void) {
         @"startedUTC": started ?: @"",
         @"tracePrefix": [@"8bp_trace_" stringByAppendingString:gSessionStamp ?: @""],
         @"eventLog": EightBallV7EventFileName(),
-        @"controlMode": @"automatic_direct_pot_aim_guarded_r2_power_guarded_r3_spin_and_opt_in_read_only_r4_table_map_and_experimental_trajectory_forecast",
+        @"controlMode": @"automatic_direct_pot_aim_guarded_r2_power_guarded_r3_spin_and_opt_in_read_only_r4_on_table_trajectories_and_experimental_trajectory_forecast",
         @"writeTarget": @"VisualGuide.guideAimAngle (guideAddress+0x28) for v7 aim; VisualCue.mPower (cueAddress+0x3f0) through the original setPower method for R2; R3 interposes the original VisualEnglishControl updateEnglish:/setEnglish: arguments for the trial control and makes no direct memory stores. Aim, power and spin cannot be armed together.",
         @"powerGuard": @"After one guarded target store, original -[VisualCue setPower:] calls for the exact trial cue are redirected to the selected target until launch or timeout.",
         @"spinGuard": @"R3 lazily interposes the original VisualEnglishControl updateEnglish:/setEnglish: methods for the exact trial control and redirects their value argument to the selected in-disk vector until launch, cancel, master-off or inactivity timeout.",
-        @"tableAnalysis": @"R4A is an opt-in, default-off, read-only top-down physics-coordinate map of sampled balls and live table geometry. It has no prediction, aim solution or game-memory writes and is independent of Master Enable. Its colored trails and rings show observed motion only.",
+        @"tableAnalysis": @"R4 is opt-in, default-off and read-only. Observed trails and the separate experimental forecast path toggle draw directly on the game table from on-device 56.36.1 visual-node offsets. Cue, solids and eight use connected identity-coloured lines; stripes use dashed identity-coloured lines. No explicit game-memory stores, shot execution or calibrated probabilities. Independent of Master Enable.",
         @"defaultAllWritesDisabled": @YES,
         @"send": @"Send the .bin trace files, session.json, and the matching 8bp_v8_events_*.jsonl.",
     };

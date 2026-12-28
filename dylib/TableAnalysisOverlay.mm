@@ -1,4 +1,4 @@
-// R4A/R4B: opt-in, read-only table analysis, top-down observed map and an
+// R4A/R4B: opt-in, read-only table analysis, on-table observed trails and an
 // experimental trajectory forecast. This translation unit never stores to game
 // memory. It reads the same sampled ball values and live table properties as
 // the v7 controller, then hands plain values to the pure headers in
@@ -10,6 +10,7 @@
 
 #include "TableAnalysis.h"
 #include "TrajectoryPrediction.h"
+#include "TrajectorySurface.h"
 #include "ProbeLayout.h"
 #include "ProbeIdentity.h"
 #include "TableAnalysisOverlay.h"
@@ -25,15 +26,27 @@ static const int kR4GeometryRefreshSamples = 30;
 static const int kR4SummaryIntervalSamples = 120;
 static const int kR4UiNotifyIntervalSamples = 15;
 // A forecast costs several thousand fixed steps. Refresh it at 10 Hz rather
-// than on every 60 Hz sample; every forecast still starts from the current map.
+// than on every 60 Hz sample; every forecast still starts from the current state.
 static const int kR4ForecastRefreshSamples = 6;
 
 // Duplicated from the proven v7 geometry reader on purpose: R3's writer module
 // stays untouched, and both readers use only the 56.36.1 offsets below.
 static const uint64_t kR4TablePropertiesOffset = 0x3f8;
 static const uint64_t kR4TableBoundsOffset = 0x5d0;
-static const double kR4MapWidthPoints = 300.0;
-static const double kR4MapHeightPoints = 176.0;
+// 56.36.1 arm64 visual layout used only to place trajectory strokes over the
+// rendered table. Ball positions above remain the unchanged sampled source.
+static const uint64_t kR4BallVisualBallOffset = 0x18;
+static const uint64_t kR4BallVisualOriginOffset = 0x08;
+static const uint64_t kR4CCNodePositionOffset = 0x298;
+static const uint64_t kR4CCNodeParentOffset = 0x2e0;
+
+enum {
+    kR4ProjectionProblemNoAttachedVisual = 1u << 0,
+    kR4ProjectionProblemNoXAxis = 1u << 1,
+    kR4ProjectionProblemNoYAxis = 1u << 2,
+    kR4ProjectionProblemConversion = 1u << 3,
+    kR4ProjectionProblemDegenerate = 1u << 4,
+};
 
 struct R4PropertiesLayout {
     const char *className;
@@ -53,6 +66,9 @@ static BOOL gR4PredictionEnabled = NO;
 static int gR4ForecastCountdown = 0;
 static BOOL gR4ForecastWasActive = NO;
 static eightball_r4::TrajectoryForecast gR4Forecast = {};
+static eightball_r4::SurfaceProjection gR4SurfaceProjection = {};
+static uint32_t gR4ProjectionProblems = 0;
+static int gR4ProjectionLogState = -1;
 static int gR4GeometryCountdown = 0;
 static int gR4SummaryCounter = 0;
 static int gR4UiCounter = 0;
@@ -212,6 +228,8 @@ static void R4LogStatus(const eightball_r4::Analysis &a) {
         @"forecastValid": @(gR4Forecast.valid),
         @"forecastPathCount": @(gR4Forecast.pathCount),
         @"forecastPocketCandidateCount": @(gR4Forecast.pocketCandidateCount),
+        @"projectionValid": @(gR4SurfaceProjection.valid),
+        @"projectionProblems": @(gR4ProjectionProblems),
     });
 }
 
@@ -338,8 +356,9 @@ static void R4RefreshGeometry(uint64_t tableAddress, uint64_t sampleNo) {
 }
 
 // ---------------------------------------------------------------------------
-// Renderer. A compact floating card at the top-left. It is not projected onto
-// the game table: positions are plotted in physics coordinates with +Y up.
+// Renderer. Transparent, display-only full-screen overlay. Physics positions
+// are mapped through the game's current ball-node layout, then drawn in the
+// overlay's UIKit points. There is no self-scaled plot or fixed card here.
 // ---------------------------------------------------------------------------
 
 static UIColor *R4Color(uint32_t rgb, CGFloat alpha) {
@@ -349,45 +368,46 @@ static UIColor *R4Color(uint32_t rgb, CGFloat alpha) {
                            alpha:alpha];
 }
 
-static UIColor *R4BallColor(int number) {
-    static const uint32_t solidColors[8] = {
-        0xf4f4ec, 0xf2c94c, 0x3478e5, 0xe5484d, 0x9652d1, 0xf08b32, 0x2fa35b, 0x9a3344,
-    };
-    if (number < 0 || number > 15) return R4Color(0x9aa8b2, 1.0);
-    if (number == 0) return R4Color(solidColors[0], 1.0);
-    if (number == 8) return R4Color(0x121820, 1.0);
-    if (number >= 1 && number <= 7) return R4Color(solidColors[number], 1.0);
-    return R4Color(solidColors[number - 8], 1.0);
-}
+// Both observed trails and forecast paths use the same ball-number identity.
+// The projection and style decisions are pure and host-tested; CoreGraphics
+// only strokes the resulting point sequence.
+static BOOL R4StrokeOnTablePath(CGContextRef context,
+                                const eightball_r4::Vec2 *points,
+                                int pointCount,
+                                const eightball_r4::SurfaceStroke &stroke) {
+    if (!context || !points || pointCount < 2) return NO;
+    if (stroke.kind == eightball_r4::kSurfaceLineNone) return NO;
 
-static UIColor *R4NumberColor(int number) {
-    static const BOOL darkText[8] = {YES, YES, NO, NO, NO, YES, NO, NO};
-    if (number == 0) return R4Color(0x13212a, 1.0);
-    if (number == 8) return R4Color(0xf4f7f8, 1.0);
-    if (number >= 1 && number <= 7) {
-        return (number == 6) ? R4Color(0xf4f7f8, 1.0) : (darkText[number] ? R4Color(0x10202a, 1.0) : R4Color(0xf4f7f8, 1.0));
+    CGContextSaveGState(context);
+    CGContextSetShouldAntialias(context, true);
+    CGContextSetLineWidth(context, 2.5);
+    CGContextSetLineCap(context, kCGLineCapRound);
+    CGContextSetLineJoin(context, kCGLineJoinRound);
+    CGContextSetStrokeColorWithColor(context, R4Color(stroke.rgb, 1.0).CGColor);
+    if (stroke.kind == eightball_r4::kSurfaceLineDashed) {
+        const CGFloat dash[] = {7.0, 5.0};
+        CGContextSetLineDash(context, 0.0, dash, 2);
+    } else {
+        CGContextSetLineDash(context, 0.0, NULL, 0);
     }
-    if (number >= 9 && number <= 15) {
-        return darkText[number - 8] ? R4Color(0x10202a, 1.0) : R4Color(0xf4f7f8, 1.0);
+
+    CGContextBeginPath(context);
+    for (int i = 0; i < pointCount; i++) {
+        eightball_r4::SurfacePoint point;
+        if (!gR4SurfaceProjection.Map(points[i].x, points[i].y, &point)) {
+            // Do not join across a bad sample or paint a partial path.
+            CGContextRestoreGState(context);
+            return NO;
+        }
+        if (i == 0) {
+            CGContextMoveToPoint(context, (CGFloat)point.x, (CGFloat)point.y);
+        } else {
+            CGContextAddLineToPoint(context, (CGFloat)point.x, (CGFloat)point.y);
+        }
     }
-    return R4Color(0x10202a, 1.0);
-}
-
-// Brighter identity palette reserved for dashed forecasts so they stay
-// distinguishable from the solid observed trails and the dark 8 ball.
-static UIColor *R4ForecastColor(int number) {
-    static const uint32_t colors[16] = {
-        0xffffff, 0xffd54f, 0x6ca8ff, 0xff6b70, 0xcf8cff, 0xffa040, 0x50e08a, 0xff7ca0,
-        0xe2e8ec, 0xffd54f, 0x6ca8ff, 0xff6b70, 0xcf8cff, 0xffa040, 0x50e08a, 0xff7ca0,
-    };
-    if (number < 0 || number >= 16) return R4Color(0xb8c4cc, 1.0);
-    return R4Color(colors[number], 1.0);
-}
-
-static UIColor *R4SpeedColor(double speed) {
-    if (speed < 50.0) return R4Color(0x39d6cb, 1.0);
-    if (speed < 250.0) return R4Color(0xffd166, 1.0);
-    return R4Color(0xff6b6b, 1.0);
+    CGContextStrokePath(context);
+    CGContextRestoreGState(context);
+    return YES;
 }
 
 @interface EightBallR4MapView : UIView {
@@ -414,7 +434,7 @@ static UIColor *R4SpeedColor(double speed) {
         self.userInteractionEnabled = NO;
         self.contentMode = UIViewContentModeRedraw;
         self.isAccessibilityElement = YES;
-        self.accessibilityLabel = @"R4 read-only table analysis map";
+        self.accessibilityLabel = @"R4 read-only on-table trajectory overlay";
         self.accessibilityValue = @"Off";
         _enabled = NO;
         _hasAnalysis = NO;
@@ -434,262 +454,42 @@ static UIColor *R4SpeedColor(double speed) {
     _hasAnalysis = YES;
     _enabled = enabled;
     _forecastEnabled = forecastEnabled;
-    self.accessibilityLabel = forecastEnabled
-        ? @"R4 read-only table map with experimental trajectory forecast"
-        : @"R4 read-only table analysis map";
     self.hidden = !enabled;
     self.accessibilityValue = EightBallR4StatusLine();
     [self setNeedsDisplay];
 }
 
-- (void)drawCenteredText:(NSString *)text y:(CGFloat)y font:(UIFont *)font color:(UIColor *)color {
-    NSDictionary *attributes = @{NSFontAttributeName: font, NSForegroundColorAttributeName: color};
-    const CGSize size = [text sizeWithAttributes:attributes];
-    [text drawAtPoint:CGPointMake((self.bounds.size.width - size.width) * 0.5, y) withAttributes:attributes];
-}
-
-- (void)drawHoldCard:(NSString *)headline
-               detail:(NSString *)detail
-               border:(uint32_t)borderRGB
-               footer:(NSString *)footer {
-    const CGRect bounds = self.bounds;
-    UIBezierPath *card = [UIBezierPath bezierPathWithRoundedRect:bounds cornerRadius:12.0];
-    [R4Color(0x0c131c, 0.965) setFill];
-    [card fill];
-    [R4Color(borderRGB, 0.78) setStroke];
-    card.lineWidth = 1.2;
-    [card stroke];
-
-    [@"R4 TABLE / READ ONLY" drawAtPoint:CGPointMake(11.0, 8.0) withAttributes:@{
-        NSFontAttributeName: [UIFont systemFontOfSize:9.5 weight:UIFontWeightHeavy],
-        NSForegroundColorAttributeName: R4Color(0x39d6cb, 1.0),
-    }];
-    [self drawCenteredText:headline y:bounds.size.height * 0.5 - 17.0
-                      font:[UIFont monospacedSystemFontOfSize:12.0 weight:UIFontWeightBold]
-                     color: R4Color(borderRGB, 1.0)];
-    [self drawCenteredText:detail y:bounds.size.height * 0.5 + 3.0
-                      font:[UIFont monospacedSystemFontOfSize:9.0 weight:UIFontWeightRegular]
-                     color: R4Color(0x94a7b5, 1.0)];
-    [self drawCenteredText:footer y:bounds.size.height - 22.0
-                      font:[UIFont systemFontOfSize:8.0 weight:UIFontWeightSemibold]
-                     color: R4Color(0x94a7b5, 0.9)];
-}
-
 - (void)drawRect:(CGRect)rect {
     (void)rect;
-    if (!_enabled || !_hasAnalysis) return;
+    if (!_enabled || !_hasAnalysis || !gR4SurfaceProjection.valid) return;
     const eightball_r4::Analysis &a = _analysis;
-    if (a.acceptedSnapshots == 0 && a.rejectedSnapshots == 0 && a.sampleNo == 0) {
-        [self drawHoldCard:@"WAITING FOR FIRST SAMPLE"
-                     detail:@"READ-ONLY TABLE MAP ENABLED"
-                     border:0x39d6cb
-                     footer:@"GEOMETRY AND BALLS ARE READ ONLY"];
-        return;
-    }
-    if (!a.snapshotValid) {
-        NSString *detail = [NSString stringWithFormat:@"REASON MASK 0x%x  /  %llu REJECTED",
-                            a.snapshotProblems, (unsigned long long)a.rejectedSnapshots];
-        [self drawHoldCard:@"NO VALID SNAPSHOT" detail:detail border:0xffb454
-                    footer:@"MAP AND TRACKS HIDDEN - FAIL CLOSED"];
-        return;
-    }
-    if (!a.geometryValid) {
-        NSString *detail = [NSString stringWithFormat:@"%d BALLS SAMPLED  /  NO STALE TABLE DRAWN", a.trackedBallCount];
-        [self drawHoldCard:@"TABLE GEOMETRY UNAVAILABLE" detail:detail border:0xffb454
-                    footer:@"MAP AND TRACKS HIDDEN - FAIL CLOSED"];
-        return;
-    }
+    if (!a.snapshotValid || !a.geometryValid) return;
+    CGContextRef context = UIGraphicsGetCurrentContext();
+    if (!context) return;
 
-    const eightball_r4::TableGeometry &g = a.geometry;
-    const CGRect bounds = self.bounds;
-    UIBezierPath *card = [UIBezierPath bezierPathWithRoundedRect:bounds cornerRadius:12.0];
-    int outside = 0;
-    for (int n = 0; n < eightball_r4::kMaxBalls; n++) {
-        if (a.tracks[n].onTable && a.tracks[n].outsideBounds) outside++;
-    }
-    const uint32_t accentRGB = outside > 0 ? 0xffb454 : 0x39d6cb;
-    [R4Color(0x0c131c, 0.965) setFill];
-    [card fill];
-    [R4Color(accentRGB, 0.48) setStroke];
-    card.lineWidth = 1.0;
-    [card stroke];
-
-    NSString *mapTitle = (_forecastEnabled && _forecast.valid)
-        ? @"R4 FORECAST / EXPERIMENTAL" : @"R4 TABLE / READ ONLY";
-    [mapTitle drawAtPoint:CGPointMake(11.0, 7.0) withAttributes:@{
-        NSFontAttributeName: [UIFont systemFontOfSize:9.5 weight:UIFontWeightHeavy],
-        NSForegroundColorAttributeName: R4Color(accentRGB, 1.0),
-    }];
-    NSString *counts = outside > 0
-        ? [NSString stringWithFormat:@"%d BALLS  /  CHECK %d", a.trackedBallCount, outside]
-        : [NSString stringWithFormat:@"%d BALLS  /  %d MOVING", a.trackedBallCount, a.movingBallCount];
-    NSDictionary *countAttributes = @{
-        NSFontAttributeName: [UIFont monospacedSystemFontOfSize:9.0 weight:UIFontWeightMedium],
-        NSForegroundColorAttributeName: R4Color(outside > 0 ? 0xffb454 : 0x94a7b5, 1.0),
-    };
-    const CGSize countSize = [counts sizeWithAttributes:countAttributes];
-    [counts drawAtPoint:CGPointMake(bounds.size.width - 11.0 - countSize.width, 8.0)
-         withAttributes:countAttributes];
-
-    // Fit the live physics rectangle inside the card, preserving aspect ratio.
-    const CGFloat availableX = 8.0;
-    const CGFloat availableY = 27.0;
-    const CGFloat availableW = bounds.size.width - 16.0;
-    const CGFloat availableH = bounds.size.height - availableY - 7.0;
-    const double physicsW = g.maxX - g.minX;
-    const double physicsH = g.maxY - g.minY;
-    const CGFloat scale = (CGFloat)std::min(availableW / physicsW, availableH / physicsH);
-    const CGFloat mappedW = (CGFloat)physicsW * scale;
-    const CGFloat mappedH = (CGFloat)physicsH * scale;
-    const CGFloat originX = availableX + (availableW - mappedW) * 0.5;
-    const CGFloat originY = availableY + (availableH - mappedH) * 0.5;
-    const CGFloat midPhysicsX = (CGFloat)((g.minX + g.maxX) * 0.5);
-    const CGFloat midPhysicsY = (CGFloat)((g.minY + g.maxY) * 0.5);
-    const CGFloat midMapY = originY + mappedH * 0.5;
-    // Physics +Y points up in this plot; UIKit's view coordinates point down.
-    #define R4MAPX(px) (originX + mappedW * 0.5 + ((CGFloat)(px) - midPhysicsX) * scale)
-    #define R4MAPY(py) (midMapY - ((CGFloat)(py) - midPhysicsY) * scale)
-
-    const CGRect tableRect = CGRectMake(originX, originY, mappedW, mappedH);
-    UIBezierPath *felt = [UIBezierPath bezierPathWithRoundedRect:tableRect cornerRadius:4.0];
-    [R4Color(0x0e3130, 1.0) setFill];
-    [felt fill];
-    [R4Color(0x2f9f91, 0.88) setStroke];
-    felt.lineWidth = 1.25;
-    [felt stroke];
-
-    // Six live pocket centers. Marker size is a display symbol, not a claim
-    // about the pocket's physical radius.
-    for (int i = 0; i < g.pocketCount; i++) {
-        const CGFloat px = R4MAPX(g.pocketCenters[i].x);
-        const CGFloat py = R4MAPY(g.pocketCenters[i].y);
-        UIBezierPath *pocket = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(px - 3.15, py - 3.15, 6.3, 6.3)];
-        [R4Color(0x05090d, 1.0) setFill];
-        [pocket fill];
-        [R4Color(0xf5b94f, 0.95) setStroke];
-        pocket.lineWidth = 1.1;
-        [pocket stroke];
-    }
-
-    // Recent sampled motion trails. No line is drawn across a gap, teleport,
-    // transition, or between separate rolling segments.
+    // Recent observed motion only. Analyzer trail segments already break at
+    // gaps and resets; a single-point trail has no line to draw.
     for (int n = 0; n < eightball_r4::kMaxBalls; n++) {
         const eightball_r4::Track &t = a.tracks[n];
-        if (!t.onTable || t.trailCount < 2) continue;
-        UIBezierPath *trail = [UIBezierPath bezierPath];
-        for (int i = 0; i < t.trailCount; i++) {
-            const CGPoint point = CGPointMake(R4MAPX(t.trail[i].x), R4MAPY(t.trail[i].y));
-            if (i == 0) [trail moveToPoint:point]; else [trail addLineToPoint:point];
-        }
-        trail.lineWidth = 1.65;
-        trail.lineCapStyle = kCGLineCapRound;
-        trail.lineJoinStyle = kCGLineJoinRound;
-        const BOOL rolling = t.moving;
-        [(rolling ? R4SpeedColor(t.speed) : R4BallColor(n)) setStroke];
-        [trail stroke];
+        if (!t.onTable || t.trailCount < 2 || t.trailCount > eightball_r4::kTrailCapacity) continue;
+        eightball_r4::SurfaceStroke stroke;
+        if (!eightball_r4::SurfaceStrokeForBall(n, &stroke)) continue;
+        R4StrokeOnTablePath(context, t.trail, t.trailCount, stroke);
     }
 
-    // R4B forecast overlay. These are model outputs from the sampled state, not
-    // observed history and never a command to the game. Dashed identity-coloured
-    // lines end in a small ring; an amber outer ring marks a pocket candidate.
+    // Experimental forecast paths are model output from sampled state. They
+    // never write to or steer the game. Disabled, stale or invalid forecasts
+    // are not painted: R4 clears the forecast on stop, disable and reset.
     if (_forecastEnabled && _forecast.valid) {
-        CGFloat dash[] = {3.0, 2.4};
         for (int n = 0; n < eightball_r4::kMaxBalls; n++) {
             const eightball_r4::ForecastTrajectory &p = _forecast.paths[n];
-            if (!p.hasPath || p.pointCount == 0) continue;
-            UIColor *color = R4ForecastColor(n);
-            if (p.pointCount >= 2) {
-                UIBezierPath *line = [UIBezierPath bezierPath];
-                for (int i = 0; i < p.pointCount; i++) {
-                    const CGPoint point = CGPointMake(R4MAPX(p.points[i].x), R4MAPY(p.points[i].y));
-                    if (i == 0) [line moveToPoint:point]; else [line addLineToPoint:point];
-                }
-                [line setLineDash:dash count:2 phase:0.0];
-                line.lineWidth = 1.35;
-                line.lineCapStyle = kCGLineCapRound;
-                line.lineJoinStyle = kCGLineJoinRound;
-                [color setStroke];
-                [line stroke];
-            }
-            const CGFloat ex = R4MAPX(p.end.x);
-            const CGFloat ey = R4MAPY(p.end.y);
-            const BOOL pocket = p.outcome == eightball_r4::kForecastPocketCandidate;
-            if (pocket) {
-                UIBezierPath *halo = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(ex - 3.4, ey - 3.4, 6.8, 6.8)];
-                halo.lineWidth = 1.3;
-                [R4Color(0xf5b94f, 0.98) setStroke];
-                [halo stroke];
-            }
-            const CGFloat marker = pocket ? 1.55 : 2.1;
-            UIBezierPath *terminal = [UIBezierPath bezierPathWithOvalInRect:
-                CGRectMake(ex - marker, ey - marker, marker * 2.0, marker * 2.0)];
-            terminal.lineWidth = 1.25;
-            [color setStroke];
-            [terminal stroke];
+            if (!p.hasPath || p.number != n) continue;
+            if (p.pointCount < 2 || p.pointCount > eightball_r4::kForecastMaxPathPoints) continue;
+            eightball_r4::SurfaceStroke stroke;
+            if (!eightball_r4::SurfaceStrokeForBall(p.number, &stroke)) continue;
+            R4StrokeOnTablePath(context, p.points, p.pointCount, stroke);
         }
     }
-
-    // Stable sampled balls, identified only from their number.
-    for (int n = 0; n < eightball_r4::kMaxBalls; n++) {
-        const eightball_r4::Track &t = a.tracks[n];
-        if (!t.onTable) continue;
-        const CGFloat px = R4MAPX(t.x);
-        const CGFloat py = R4MAPY(t.y);
-        const CGFloat radius = std::max((CGFloat)1.9, (CGFloat)t.radius * scale);
-        const CGRect oval = CGRectMake(px - radius, py - radius, radius * 2.0, radius * 2.0);
-        const BOOL stripe = n >= 9 && n <= 15;
-
-        CGContextRef context = UIGraphicsGetCurrentContext();
-        if (context) {
-            CGContextSaveGState(context);
-            CGContextAddEllipseInRect(context, oval);
-            CGContextClip(context);
-            if (stripe) {
-                [R4Color(0xf1f2ea, 1.0) setFill];
-                CGContextFillRect(context, oval);
-                [R4BallColor(n) setFill];
-                CGContextFillRect(context, CGRectMake(oval.origin.x, py - radius * 0.57, radius * 2.0, radius * 1.14));
-            } else {
-                [R4BallColor(n) setFill];
-                CGContextFillRect(context, oval);
-            }
-            CGContextRestoreGState(context);
-        }
-
-        UIBezierPath *outline = [UIBezierPath bezierPathWithOvalInRect:CGRectInset(oval, 0.35, 0.35)];
-        [R4Color(n == 8 ? 0x50616d : 0x061016, n == 8 ? 0.95 : 0.72) setStroke];
-        outline.lineWidth = 0.7;
-        [outline stroke];
-
-        if (t.moving) {
-            const CGFloat ringRadius = radius + 1.45;
-            UIBezierPath *ring = [UIBezierPath bezierPathWithOvalInRect:
-                CGRectMake(px - ringRadius, py - ringRadius, ringRadius * 2.0, ringRadius * 2.0)];
-            [R4SpeedColor(t.speed) setStroke];
-            ring.lineWidth = 1.15;
-            [ring stroke];
-        }
-        if (t.outsideBounds) {
-            const CGFloat warnRadius = radius + 2.45;
-            UIBezierPath *ring = [UIBezierPath bezierPathWithOvalInRect:
-                CGRectMake(px - warnRadius, py - warnRadius, warnRadius * 2.0, warnRadius * 2.0)];
-            [R4Color(0xff5d5d, 1.0) setStroke];
-            ring.lineWidth = 1.55;
-            [ring stroke];
-        }
-
-        NSString *label = [NSString stringWithFormat:@"%d", n];
-        NSDictionary *textAttributes = @{
-            NSFontAttributeName: [UIFont monospacedDigitSystemFontOfSize:std::max((CGFloat)5.2, radius * 1.29)
-                                                                     weight:UIFontWeightHeavy],
-            NSForegroundColorAttributeName: R4NumberColor(n),
-        };
-        const CGSize textSize = [label sizeWithAttributes:textAttributes];
-        [label drawAtPoint:CGPointMake(px - textSize.width * 0.5, py - textSize.height * 0.5)
-            withAttributes:textAttributes];
-    }
-    #undef R4MAPX
-    #undef R4MAPY
 }
 
 @end
@@ -700,8 +500,7 @@ static UIColor *R4SpeedColor(double speed) {
 
 UIView *EightBallR4CreateView(void) {
     if (gR4MapView) return gR4MapView;
-    EightBallR4MapView *view = [[EightBallR4MapView alloc] initWithFrame:
-        CGRectMake(0.0, 0.0, kR4MapWidthPoints, kR4MapHeightPoints)];
+    EightBallR4MapView *view = [[EightBallR4MapView alloc] initWithFrame:UIScreen.mainScreen.bounds];
     view.hidden = !gR4Enabled;
     gR4MapView = view;
     return view;
@@ -710,6 +509,9 @@ UIView *EightBallR4CreateView(void) {
 static void R4ResetRuntimeState(void) {
     gR4Analyzer.Reset();
     std::memset(&gR4Forecast, 0, sizeof(gR4Forecast));
+    std::memset(&gR4SurfaceProjection, 0, sizeof(gR4SurfaceProjection));
+    gR4ProjectionProblems = 0;
+    gR4ProjectionLogState = -1;
     gR4ForecastCountdown = 0;
     gR4ForecastWasActive = NO;
     gR4GeometryCountdown = 0;
@@ -733,6 +535,141 @@ static void R4PublishViewAndPanel(BOOL notifyPanel) {
     if (notifyPanel && gR4ChangeHandler) gR4ChangeHandler();
 }
 
+// CCNode's existing instance method. This declaration supplies its Cocos
+// signature to the compiler; no method is added or replaced at runtime.
+@interface NSObject (R4CocosWindowPoint)
+- (CGPoint)convertToWindowSpace:(CGPoint)point;
+@end
+
+static NSArray<NSString *> *R4ProjectionProblemNames(uint32_t bits) {
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    if (bits & kR4ProjectionProblemNoAttachedVisual) [names addObject:@"no_attached_visual_ball"];
+    if (bits & kR4ProjectionProblemNoXAxis) [names addObject:@"no_x_axis_scale"];
+    if (bits & kR4ProjectionProblemNoYAxis) [names addObject:@"no_y_axis_scale"];
+    if (bits & kR4ProjectionProblemConversion) [names addObject:@"window_conversion_failed"];
+    if (bits & kR4ProjectionProblemDegenerate) [names addObject:@"degenerate_screen_projection"];
+    return names;
+}
+
+static bool R4ReadVisualField(uintptr_t address, uint64_t offset, void *out, size_t size) {
+    if (address < 0x1000 || !out || size == 0) return false;
+    std::memcpy(out, (const void *)(address + (uintptr_t)offset), size);
+    return true;
+}
+
+// The model and recorded data stay in physics coordinates. The game has
+// already placed each ball's visual node at origin + axisScale * physics.
+// Read that current layout, then ask the node's parent to convert the three
+// parent-space basis samples to window points through the live Cocos
+// transform. The parent conversion is a read of the rendered layout; this
+// translation unit still performs no explicit game-memory store.
+static uint32_t R4RefreshSurfaceProjection(const ProbeRecord &rec) {
+    uint32_t problems = 0;
+    bool haveOrigin = false;
+    bool haveScaleX = false;
+    bool haveScaleY = false;
+    double originX = 0.0;
+    double originY = 0.0;
+    double scaleX = 0.0;
+    double scaleY = 0.0;
+    uintptr_t parentAddress = 0;
+    const int copies = rec.sampledBalls > (uint64_t)eightball_r4::kMaxBalls
+        ? eightball_r4::kMaxBalls : (int)rec.sampledBalls;
+
+    for (int i = 0; i < copies; i++) {
+        const ProbeBall &raw = rec.balls[i];
+        uintptr_t visualAddress = 0;
+        if (!R4ReadVisualField((uintptr_t)raw.address, kR4BallVisualBallOffset, &visualAddress, sizeof(visualAddress))) continue;
+        if (visualAddress < 0x1000) continue;
+        uintptr_t candidateParent = 0;
+        if (!R4ReadVisualField(visualAddress, kR4CCNodeParentOffset, &candidateParent, sizeof(candidateParent))) continue;
+        if (candidateParent < 0x1000) continue;
+        double ballOrigin[2] = {0.0, 0.0};
+        double visualPosition[2] = {0.0, 0.0};
+        if (!R4ReadVisualField((uintptr_t)raw.address, kR4BallVisualOriginOffset, ballOrigin, sizeof(ballOrigin))) continue;
+        if (!R4ReadVisualField(visualAddress, kR4CCNodePositionOffset, visualPosition, sizeof(visualPosition))) continue;
+        if (!std::isfinite(ballOrigin[0]) || !std::isfinite(ballOrigin[1]) ||
+            !std::isfinite(visualPosition[0]) || !std::isfinite(visualPosition[1])) continue;
+        if (parentAddress == 0) parentAddress = candidateParent;
+        if (!haveOrigin) {
+            // Keep one ball's origin as the shared affine anchor. Scales may
+            // come from other balls when this ball lies on a zero coordinate.
+            originX = ballOrigin[0];
+            originY = ballOrigin[1];
+            haveOrigin = true;
+        }
+        if (originX != ballOrigin[0] || originY != ballOrigin[1]) continue;
+        if (!haveScaleX && std::fabs(raw.positionX) > 1.0e-6) {
+            const double candidate = (visualPosition[0] - originX) / raw.positionX;
+            if (std::isfinite(candidate) && std::fabs(candidate) > 1.0e-9) {
+                scaleX = candidate;
+                haveScaleX = true;
+            }
+        }
+        if (!haveScaleY && std::fabs(raw.positionY) > 1.0e-6) {
+            const double candidate = (visualPosition[1] - originY) / raw.positionY;
+            if (std::isfinite(candidate) && std::fabs(candidate) > 1.0e-9) {
+                scaleY = candidate;
+                haveScaleY = true;
+            }
+        }
+    }
+
+    if (!haveOrigin || parentAddress == 0) problems |= kR4ProjectionProblemNoAttachedVisual;
+    if (!haveScaleX) problems |= kR4ProjectionProblemNoXAxis;
+    if (!haveScaleY) problems |= kR4ProjectionProblemNoYAxis;
+    eightball_r4::SurfaceProjection next = {};
+    if (problems == 0) {
+        id parent = (__bridge id)(void *)parentAddress;
+        const CGPoint windowZero = [parent convertToWindowSpace:CGPointMake((CGFloat)originX, (CGFloat)originY)];
+        const CGPoint windowX = [parent convertToWindowSpace:CGPointMake((CGFloat)(originX + scaleX), (CGFloat)originY)];
+        const CGPoint windowY = [parent convertToWindowSpace:CGPointMake((CGFloat)originX, (CGFloat)(originY + scaleY))];
+        const CGPoint viewZero = gR4MapView ? [gR4MapView convertPoint:windowZero fromView:nil] : windowZero;
+        const CGPoint viewX = gR4MapView ? [gR4MapView convertPoint:windowX fromView:nil] : windowX;
+        const CGPoint viewY = gR4MapView ? [gR4MapView convertPoint:windowY fromView:nil] : windowY;
+        const bool converted = std::isfinite(viewZero.x) && std::isfinite(viewZero.y) &&
+            std::isfinite(viewX.x) && std::isfinite(viewX.y) &&
+            std::isfinite(viewY.x) && std::isfinite(viewY.y);
+        if (!converted) {
+            problems |= kR4ProjectionProblemConversion;
+        } else if (!eightball_r4::SurfaceProjectionBuilder::FromWindowSamples(
+                       {viewZero.x, viewZero.y}, {viewX.x, viewX.y}, {viewY.x, viewY.y}, &next)) {
+            problems |= kR4ProjectionProblemDegenerate;
+        }
+    }
+
+    gR4ProjectionProblems = problems;
+    if (problems == 0 && next.valid) {
+        gR4SurfaceProjection = next;
+    } else {
+        std::memset(&gR4SurfaceProjection, 0, sizeof(gR4SurfaceProjection));
+        gR4ProjectionProblems = problems;
+    }
+    const int logState = problems == 0 ? 0 : (int)problems;
+    if (gR4ProjectionLogState != logState) {
+        gR4ProjectionLogState = logState;
+        NSMutableDictionary *fields = [NSMutableDictionary dictionary];
+        fields[@"valid"] = @(problems == 0);
+        fields[@"problems"] = @(problems);
+        fields[@"problemNames"] = R4ProjectionProblemNames(problems);
+        fields[@"ballVisualBallOffset"] = @"0x18";
+        fields[@"ballVisualOriginOffset"] = @"0x08";
+        fields[@"ccNodePositionOffset"] = @"0x298";
+        fields[@"ccNodeParentOffset"] = @"0x2e0";
+        fields[@"conversion"] = @"existing_CCNode_convertToWindowSpace_then_overlay_window_to_view";
+        if (problems == 0) {
+            fields[@"xx"] = @(next.xx);
+            fields[@"xy"] = @(next.xy);
+            fields[@"tx"] = @(next.tx);
+            fields[@"yx"] = @(next.yx);
+            fields[@"yy"] = @(next.yy);
+            fields[@"ty"] = @(next.ty);
+        }
+        R4Emit(@"r4_projection_changed", fields);
+    }
+    return problems;
+}
+
 void EightBallR4Configure(NSString *directory, NSString *stamp, uint64_t sessionId) {
     (void)directory;
     (void)stamp;
@@ -747,15 +684,15 @@ void EightBallR4Configure(NSString *directory, NSString *stamp, uint64_t session
         [gR4MapView updateWithAnalysis:&copy forecast:&gR4Forecast forecastEnabled:NO enabled:NO];
     }
     R4Emit(@"r4_session_configured", @{
-        @"feature": @"r4a_read_only_table_analysis_with_r4b_experimental_trajectory_forecast",
-        @"mode": @"read_only_top_down_table_map_plus_opt_in_deterministic_trajectory_forecast",
+        @"feature": @"r4_read_only_on_table_analysis_with_opt_in_experimental_trajectory_forecast",
+        @"mode": @"on_table_identity_trails_and_opt_in_deterministic_trajectory_forecast",
         @"enabledByDefault": @NO,
         @"predictionEnabledByDefault": @NO,
         @"predictionControlIndependent": @YES,
         @"predictionRequiresTableMapEnabled": @YES,
         @"predictionRefreshEveryEnabledSamples": @(kR4ForecastRefreshSamples),
         @"writesGameMemory": @NO,
-        @"readsGameMemory": @"sampled ProbeRecord values plus live table geometry only while enabled",
+        @"readsGameMemory": @"sampled ProbeRecord values plus live table geometry and the rendered ball-node layout only while enabled",
         @"requiresMasterSwitch": @NO,
         @"geometryRefreshEveryEnabledSamples": @(kR4GeometryRefreshSamples),
         @"summaryEveryAcceptedSnapshots": @(kR4SummaryIntervalSamples),
@@ -802,9 +739,15 @@ void EightBallR4Configure(NSString *directory, NSString *stamp, uint64_t session
             @"pocketCaptureRadius": @(eightball_r4::kForecastPocketCaptureRadius),
         },
         @"predictionCalibration": @"one_56.36.1_device_trace_offline_only; experimental_short_horizon_not_calibrated_probabilities",
-        @"renderPolicy": @"top_down_physics_coordinate_plot_plus_Y_up_not_projected_onto_game_screen; solid_observed_trails_dashed_identity_forecast",
-        @"onInvalidSnapshot": @"hide map; erase live tracks and forecast; no stale positions",
-        @"onInvalidGeometry": @"hide map; erase forecast; do not reuse previous rectangle",
+        @"renderPolicy": @"full_screen_transparent_overlay_on_the_game_table; sampled_physics_projected_through_current_ball_visual_layout_then_CCNode_parent_to_window; no_floating_self_scaled_map",
+        @"renderObserved": @"recent observed trail points only; segments broken by the existing analyzer on gaps and resets",
+        @"renderForecast": @"opt-in forecast output only; 15 second / 10 Hz model unchanged; no probability markers or labels on the table",
+        @"renderLineStyles": @{@"cue0": @"solid", @"solids1to7": @"solid", @"eight8": @"solid", @"stripes9to15": @"dashed"},
+        @"renderPalette": @{@"cue0": @"0xf4f4ec", @"solidsAndStripes": @[@"0xf2c94c", @"0x3478e5", @"0xe5484d", @"0x9652d1", @"0xf08b32", @"0x2fa35b", @"0x9a3344"], @"eight8": @"0x121820"},
+        @"renderProjectionSource": @"sampled Ball+0x18 visualBall; Ball+0x08 rendered origin; visualBall position +0x298; visualBall parent +0x2e0; parent convertToWindowSpace: then overlay window-to-view conversion",
+        @"renderProjectionRefresh": @"every enabled sample; invalid or degenerate conversion clears all strokes until a later valid sample",
+        @"onInvalidSnapshot": @"clear on-table strokes; discard live tracks and forecast; no stale positions",
+        @"onInvalidGeometry": @"clear on-table strokes and forecast; do not reuse previous rectangle",
         @"forecastFreshness": @"refreshed from current sampled state at the configured cadence; cleared at stop, disable, invalid input and reset",
     });
 }
@@ -817,7 +760,7 @@ void EightBallR4SetEnabled(BOOL enabled) {
         gR4Enabled = YES;
         R4Emit(@"r4_enabled_changed", @{
             @"enabled": @YES,
-            @"mode": @"read_only_top_down_table_map",
+            @"mode": @"on_table_projection_overlay",
             @"forecastEnabled": @(gR4PredictionEnabled),
             @"writesGameMemory": @NO,
             @"geometryValid": @NO,
@@ -838,7 +781,7 @@ void EightBallR4SetEnabled(BOOL enabled) {
     R4ResetRuntimeState();
     R4Emit(@"r4_enabled_changed", @{
         @"enabled": @NO,
-        @"mode": @"read_only_top_down_table_map",
+        @"mode": @"on_table_projection_overlay",
         @"forecastEnabled": @(gR4PredictionEnabled),
         @"writesGameMemory": @NO,
         @"finalSummaryWritten": @(wroteFinal),
@@ -882,20 +825,20 @@ void EightBallR4SetChangeHandler(EightBallR4ChangeHandler handler) {
 NSString *EightBallR4StatusLine(void) {
     if (!gR4Enabled) {
         if (gR4PredictionEnabled) {
-            return @"R4 OFF - forecast armed but idle; enable table map to run it. No reads or drawing.";
+            return @"R4 OFF - forecast armed but idle; enable on-table analysis to run it. No reads or drawing.";
         }
         return @"R4 OFF - no table reads or drawing";
     }
     const eightball_r4::Analysis &a = gR4Analyzer.analysis();
     if (a.acceptedSnapshots == 0 && a.rejectedSnapshots == 0 && a.sampleNo == 0) {
-        if (gR4PredictionEnabled) return @"R4 WAITING - map and experimental forecast enabled; no sample yet";
-        return @"R4 WAITING - enabled; no sample processed yet";
+        if (gR4PredictionEnabled) return @"R4 WAITING - on-table overlay and experimental forecast enabled; no sample yet";
+        return @"R4 WAITING - on-table overlay enabled; no sample processed yet";
     }
     if (!a.snapshotValid) {
-        return @"R4 HOLD - invalid snapshot rejected. Map hidden; live tracks cleared.";
+        return @"R4 HOLD - invalid snapshot rejected. On-table overlay cleared; live tracks discarded.";
     }
     if (!a.geometryValid) {
-        return [NSString stringWithFormat:@"R4 HOLD - table geometry unavailable. Map hidden; %d balls sampled.",
+        return [NSString stringWithFormat:@"R4 HOLD - table geometry unavailable. On-table overlay cleared; %d balls sampled.",
                 a.trackedBallCount];
     }
     NSMutableArray<NSString *> *parts = [NSMutableArray array];
@@ -920,13 +863,25 @@ NSString *EightBallR4StatusLine(void) {
         if (!f.valid) {
             return [NSString stringWithFormat:@"R4 LIVE - %@. Forecast unavailable (mask %u).", body, f.problems];
         }
-        if (f.inputMovingCount == 0) {
-            return [NSString stringWithFormat:@"R4 LIVE - %@. Experimental forecast idle - no rolling ball.", body];
+        if (!gR4SurfaceProjection.valid) {
+            if (f.inputMovingCount == 0) {
+                return [NSString stringWithFormat:@"R4 LIVE - %@. On-table projection unavailable (mask %u); experimental forecast idle - no rolling ball.",
+                        body, gR4ProjectionProblems];
+            }
+            return [NSString stringWithFormat:@"R4 LIVE - %@. Forecast computed, but on-table projection unavailable (mask %u).",
+                    body, gR4ProjectionProblems];
         }
-        return [NSString stringWithFormat:@"R4 LIVE - %@. Experimental forecast: %d paths, %d pocket candidate(s), %d unresolved.",
+        if (f.inputMovingCount == 0) {
+            return [NSString stringWithFormat:@"R4 LIVE - %@. On-table observed trails shown; experimental forecast idle - no rolling ball.", body];
+        }
+        return [NSString stringWithFormat:@"R4 LIVE - %@. On-table forecast: %d paths, %d pocket candidate(s), %d unresolved.",
                 body, f.pathCount, f.pocketCandidateCount, f.unresolvedCount];
     }
-    return [NSString stringWithFormat:@"R4 LIVE - %@. Geometry read-only.", body];
+    if (!gR4SurfaceProjection.valid) {
+        return [NSString stringWithFormat:@"R4 LIVE - %@. On-table projection unavailable (mask %u).",
+                body, gR4ProjectionProblems];
+    }
+    return [NSString stringWithFormat:@"R4 LIVE - %@. On-table observed trails drawn; forecast off.", body];
 }
 
 void EightBallR4ProcessRecord(const ProbeRecord &rec) {
@@ -970,7 +925,7 @@ void EightBallR4ProcessRecord(const ProbeRecord &rec) {
     const eightball_r4::Analysis &a = gR4Analyzer.analysis();
 
     // Pure forecast from the just-ingested snapshot. Never reuse a path across
-    // stop, invalid data, map disable or a prediction-toggle reset.
+    // stop, invalid data, overlay disable or a prediction-toggle reset.
     if (gR4PredictionEnabled) {
         const BOOL inputReady = a.snapshotValid && a.geometryValid &&
             (a.warnings & eightball_r4::kWarningBallOutsidePlayingArea) == 0;
@@ -993,8 +948,9 @@ void EightBallR4ProcessRecord(const ProbeRecord &rec) {
         gR4ForecastCountdown = 0;
         gR4ForecastWasActive = NO;
     }
+    R4RefreshSurfaceProjection(rec);
 
-    // Log only real state changes; the map itself refreshes at the sample rate.
+    // Log only real state changes; the overlay refreshes at the sample rate.
     int statusKey = 0;
     if (a.acceptedSnapshots == 0 && a.rejectedSnapshots == 0 && a.sampleNo == 0) {
         statusKey = 1;
@@ -1004,6 +960,8 @@ void EightBallR4ProcessRecord(const ProbeRecord &rec) {
         statusKey = 3;
     } else if ((a.warnings & eightball_r4::kWarningBallOutsidePlayingArea) != 0) {
         statusKey = 5;
+    } else if (!gR4SurfaceProjection.valid) {
+        statusKey = 0x100 | (int)gR4ProjectionProblems;
     } else {
         statusKey = 4;
     }

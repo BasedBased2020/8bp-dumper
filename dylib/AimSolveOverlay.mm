@@ -1,6 +1,7 @@
-// v8.5: R4A opt-in read-only table map plus default-off experimental R4B
-// trajectory forecast beside guarded R3 spin/English,
-// retained v7 automatic aim and R2 configurable power for 8BP 56.36.1.
+// v8.6: R4 on-table identity-styled trajectories (observed trails plus the
+// default-off experimental forecast), projected onto the real game table.
+// v8.5 added the R4A read-only table analysis and R4B trajectory forecast
+// beside guarded R3 spin/English, retained v7 automatic aim and R2 power.
 // R4 lives in TableAnalysisOverlay.mm and writes no game memory or executes shots.
 //
 // v8.3: guarded R3 spin/English beside retained v7 automatic aim and R2
@@ -876,7 +877,7 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
     event[@"traceMagic"] = @"8BPTRC04";
     event[@"traceFormatVersion"] = @(kProbeFormatVersion);
     event[@"traceRecordBytes"] = @(sizeof(ProbeRecord));
-    event[@"mode"] = @"automatic_direct_pot_aim_guarded_r2_power_guarded_r3_spin_and_opt_in_read_only_r4_table_map_and_experimental_trajectory_forecast";
+    event[@"mode"] = @"automatic_direct_pot_aim_guarded_r2_power_guarded_r3_spin_and_opt_in_read_only_r4_on_table_trajectories_and_experimental_forecast";
     event[@"solverVersion"] = @"ghost_ball_centerline_v1";
     event[@"targetField"] = @"VisualGuide.guideAimAngle";
     event[@"targetFieldOffset"] = @"0x28";
@@ -910,12 +911,15 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
     event[@"defaultAimTestEnabled"] = @NO;
     event[@"defaultDryRun"] = @NO;
     event[@"runtimeFeatures"] = @[@"v7_1_automatic_aim", @"r2_guarded_configurable_power",
-                                  @"r3_guarded_configurable_spin", @"r4a_read_only_table_analysis"];
+                                  @"r3_guarded_configurable_spin", @"r4_read_only_table_analysis",
+                                  @"r4b_experimental_trajectory_forecast", @"r4c_on_table_projection"];
     event[@"r4DefaultEnabled"] = @NO;
     event[@"r4WritesGameMemory"] = @NO;
     event[@"r4IndependentOfMaster"] = @YES;
-    event[@"r4Prediction"] = @NO;
-    event[@"r4RenderPolicy"] = @"top_down_physics_coordinate_plot_plus_Y_up_not_projected_onto_game_screen";
+    event[@"r4Prediction"] = @YES;
+    event[@"r4PredictionExperimental"] = @YES;
+    event[@"r4PredictionEnabledByDefault"] = @NO;
+    event[@"r4RenderPolicy"] = @"full_screen_transparent_on_table_overlay_projected_from_current_ball_visual_layout; identity_coloured_solid_cue_solids_eight_and_dashed_stripes; shared_by_observed_trails_and_forecast_paths";
     event[@"powerMode"] = @"r2_guarded_configurable_power_normalized";
     event[@"powerTargetField"] = @"VisualCue.mPower";
     event[@"powerTargetFieldOffset"] = @"0x3f0";
@@ -2812,16 +2816,17 @@ static UIColor *V7Color(uint32_t rgb, CGFloat alpha) {
     self.iconButton = icon;
     [self.view addSubview:icon];
 
-    // R4 is a display-only subview behind the control icon and panel. Its
-    // hitTest is disabled, so it cannot intercept game touches.
-    UIView *r4Map = EightBallR4CreateView();
-    r4Map.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.view insertSubview:r4Map atIndex:0];
+    // R4 is a full-window, transparent, display-only subview behind the
+    // control icon and panel. Its hitTest is disabled, so it cannot intercept
+    // game touches, and it does not reserve a floating map card.
+    UIView *r4Surface = EightBallR4CreateView();
+    r4Surface.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view insertSubview:r4Surface atIndex:0];
     [NSLayoutConstraint activateConstraints:@[
-        [r4Map.leadingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.leadingAnchor constant:8.0],
-        [r4Map.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:8.0],
-        [r4Map.widthAnchor constraintEqualToConstant:300.0],
-        [r4Map.heightAnchor constraintEqualToConstant:176.0],
+        [r4Surface.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [r4Surface.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [r4Surface.topAnchor constraintEqualToAnchor:self.view.topAnchor],
+        [r4Surface.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
     ]];
 
     UIColor *accent = V7Color(0x39d6cb, 1.0);
@@ -2903,18 +2908,18 @@ static UIColor *V7Color(uint32_t rgb, CGFloat alpha) {
     [rootStack addArrangedSubview:divider];
     [rootStack addArrangedSubview:controlsScroll];
 
-    UILabel *r4Section = [self labelWithText:@"R4 TABLE MAP + FORECAST - READ ONLY" font:sectionFont color:accent];
+    UILabel *r4Section = [self labelWithText:@"R4 ON-TABLE TRAJECTORIES - READ ONLY" font:sectionFont color:accent];
     [stack addArrangedSubview:r4Section];
 
     UIStackView *r4Row = [[UIStackView alloc] init];
     r4Row.axis = UILayoutConstraintAxisHorizontal;
     r4Row.alignment = UIStackViewAlignmentCenter;
-    UILabel *r4Label = [self labelWithText:@"Live table map" font:rowFont color:primaryText];
+    UILabel *r4Label = [self labelWithText:@"On-table observed trails" font:rowFont color:primaryText];
     [r4Label setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
     UISwitch *r4Toggle = [[UISwitch alloc] init];
     r4Toggle.onTintColor = accent;
     r4Toggle.on = EightBallR4IsEnabled();
-    r4Toggle.accessibilityLabel = @"Live read-only table analysis map, independent of Master Enable";
+    r4Toggle.accessibilityLabel = @"On-table read-only observed trajectory trails, independent of Master Enable";
     r4Toggle.accessibilityIdentifier = @"r4.table.toggle";
     [r4Toggle addTarget:self action:@selector(tableAnalysisChanged:) forControlEvents:UIControlEventValueChanged];
     self.r4Switch = r4Toggle;
@@ -2930,7 +2935,7 @@ static UIColor *V7Color(uint32_t rgb, CGFloat alpha) {
     UISwitch *r4ForecastToggle = [[UISwitch alloc] init];
     r4ForecastToggle.onTintColor = accent;
     r4ForecastToggle.on = EightBallR4IsPredictionEnabled();
-    r4ForecastToggle.accessibilityLabel = @"Experimental trajectory forecast from sampled table state, requires live table map, never executes shots";
+    r4ForecastToggle.accessibilityLabel = @"Experimental on-table trajectory forecast from sampled table state, requires on-table trajectories, never executes shots";
     r4ForecastToggle.accessibilityIdentifier = @"r4.forecast.toggle";
     [r4ForecastToggle addTarget:self action:@selector(trajectoryForecastChanged:) forControlEvents:UIControlEventValueChanged];
     self.r4ForecastSwitch = r4ForecastToggle;
@@ -2945,7 +2950,7 @@ static UIColor *V7Color(uint32_t rgb, CGFloat alpha) {
     self.r4StatusLabel = r4Status;
     [stack addArrangedSubview:r4Status];
 
-    UILabel *r4Hint = [self labelWithText:@"Solid trails are observed. Dashed bright paths are experimental forecasts, not calibrated probabilities. Map is read-only; forecast requires the map and never executes a shot."
+    UILabel *r4Hint = [self labelWithText:@"Observed trails and forecast paths use each ball's colour. Cue, solids and the eight are connected; stripes are dashed. Forecasts are experimental, not calibrated probabilities. Read-only; forecast requires the first switch and never executes a shot."
                                       font:smallFont
                                      color:secondaryText];
     r4Hint.numberOfLines = 0;
