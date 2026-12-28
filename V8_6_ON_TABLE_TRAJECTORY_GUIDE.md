@@ -1,17 +1,17 @@
-# v8.6.1 R4D - on-table frame-coordinate correction (candidate)
+# v8.6.2 R4E - live UIKit game-surface lookup (candidate)
 
-This revision keeps the v8.6 R4C on-table drawing and corrects the coordinate
-space used to place it. It is an **unsigned, CI-built candidate**. It has not
-been installed or checked on a device in this revision.
+This revision keeps the v8.6.1 coordinate-conversion intent and replaces the
+game-surface lookup that failed on the device. It is an **unsigned, CI-built
+candidate**. It has not been installed or checked on a device in this revision.
 
-Version: `8.6.1`
+Version: `8.6.2`
 
-Product: `EightBallDynamicProbe-v8.6.1-R4DFrameCoordinateConversion`
+Product: `EightBallDynamicProbe-v8.6.2-R4EUiKitSurfaceDiscovery`
 
 Event schema: `10` (unchanged)
 
 Prediction model, coefficients, gates, horizon, colours, and stroke styles are
-unchanged from v8.6.0.
+unchanged from v8.6.0. R4 remains read-only and opt-in.
 
 ## Visible controls and rules
 
@@ -53,40 +53,81 @@ on-table tracks with 2-24 points. Forecast input is a valid, forecast-enabled
 R4B trajectory for the same number with 2-128 points. A single-point path has
 no line to stroke. CoreGraphics owns the final clip.
 
-## What v8.6.0 got wrong
+## What v8.6.1 demonstrated on the device
 
-One supplied device screenshot prompted this revision. No log, device model,
-build hash, or message text accompanied it. The screenshot contains all 16
-identity strokes, so the transparent UIKit overlay and the colour/style rules
-were drawing. They were not on the balls. Every short tick and both long solid
-trails were displaced toward the upper left and compressed. Small gaps from
-short stripe dashes were expected; they were not missing paths.
+The operator supplied three files from the v8.6.1 run on 2026-12-28:
+`8bp_trace_20261228_121540Z_b126ae30_001.bin` (42,678,096 bytes, SHA-256
+`7bd1ed19b9ac061585f8f4bdfa8844806fe10ff1748445af031b2722d164b066`),
+`8bp_v8_events_20261228_121540Z.jsonl` (335,160 bytes, SHA-256
+`65102b04d395cb4470b6e31ca3af23e5109366f5cb0d03dda3e4c634e972d3d0`), and
+`session (14).json` (1,903 bytes, SHA-256
+`9f955c541304a3b35b9b812b25e77a70b91b991516d225582e74f26adda4c023`).
+They are read-only external inputs. The raw binary records were not parsed in
+this analysis; the event log and session metadata were.
 
-Colour-component measurements on the 2796x1290 original screenshot gave 13
-short trails with a usable current ball centre. Regressing rendered tick centre
-against actual ball centre in original pixels gave:
+The session metadata identifies
+`EightBallDynamicProbe-v8.6.1-R4DFrameCoordinateConversion`, version `8.6.1`,
+schema `10`, 60 Hz, and an installed 932x430-point overlay. The JSONL contains
+131 events: one `session_configured`, one `r4_session_configured`, one
+`overlay_installed`, eight `r4_enabled_changed`, 24 `r4_status_changed`, four
+`r4_geometry_observed`, four `r4_projection_changed`, eight
+`r4_forecast_config_changed`, 66 `r4_summary`, 12 `r4_forecast_summary`, and
+two `master_changed`. The schema has no render/draw event.
 
+All four projection events (seq 7, 58, 85, 98) have the same decisive values:
+
+```json
+{
+  "event": "r4_projection_changed",
+  "valid": false,
+  "problems": 32,
+  "problemNames": ["game_surface_view_unavailable"],
+  "conversion": "existing_CCNode_convertToWindowSpace_surface_bounds_then_UIKit_surface_to_game_window_to_overlay"
+}
 ```
-rendered_x = 0.776651 * ball_x + 5.709
-rendered_y = 0.777078 * ball_y + 97.120
-```
 
-RMS residuals were 2.67 px horizontally and 5.53 px vertically, with a maximum
-of 6.2 px and 16.7 px respectively (the noisier estimate was the dark solid-7
-tick). In UIKit points that is approximately
-`rendered = 0.7767 * ball + (1.9, 32.4)`. Ball centres were estimated from
-colour-distance boxes, about +/-2-5 px, so these are empirical coefficients,
-not engine constants. Neither long solid trail was used in the fit.
+No event carries `surfaceViewClass`, `surfaceBounds`, or
+`surfaceFrameInItsWindow`. The sole problem bit is 5, value 32. Therefore the
+refresh stopped at the `!gR4MapView || !surfaceView` guard before any of the
+three basis samples was converted. No matrix or affine degeneracy caused this.
 
-The mismatch is in the projection coordinate chain, not in the sampled
-trajectory positions or colours. Disassembly of 56.36.1 explains the missing
-step: `CCNode convertToWindowSpace:` reaches
-`CCDirector convertToUI:`, whose result is computed from the game view's
-`bounds` size. That is the Cocos render surface's coordinate space. On this
-viewport-scaled device it is not UIKit window points. v8.6.0 passed those
-points straight to the overlay as if they were window points.
+The overlay had been installed before R4 was enabled. The first status with a
+snapshot reports `snapshotValid:true`, `geometryValid:true`,
+`observedBallCount:16`, `trackedBallCount:16`, `acceptedSnapshots:1`,
+`movingBallCount:0`, `projectionValid:false`, and `projectionProblems:32`.
+Later statuses report 15-16 observed/tracked balls and 13-14 moving balls;
+snapshots continue to be accepted, geometry stays valid, and the only warning
+names are ordinary `ball_outside_playing_area`. The analyzer therefore kept
+producing valid sampled state, but the renderer never received a valid
+projection and correctly drew nothing. These logs do not establish on-device
+visual alignment; they establish why v8.6.1 could not draw.
 
-## Runtime projection in v8.6.1
+## Why the v8.6.1 lookup was wrong
+
+Static decoding of the supplied 56.36.1 arm64 game binary's Objective-C
+metadata gives these exact superclasses:
+
+| Class | Superclass | Relevance |
+|---|---|---|
+| `CCDirector` | `NSObject` | Engine director |
+| `CCGLView` | `NSObject` | Legacy Cocos surface wrapper; not a UIKit view |
+| `EAGLView` | `CCGLView` | Legacy subclass; still not a UIKit view |
+| `CCGLView_MCPlatform` | `UIView` | Platform render view that participates in UIKit geometry |
+
+`+[CCDirector sharedDirector]` allocates and initializes the receiver and
+stores it in a static slot. `-[CCDirector openGLView]` simply returns the
+pointer at director offset `0x200`. v8.6.1 called that legacy accessor and
+required `[surface isKindOfClass:[UIView class]]`. The binary's wrapper class
+does not satisfy that predicate. Also, calling `+sharedDirector` can lazily
+create a blank base instance when the running game has not populated that
+legacy slot, so the returned pointer need not be the game's live render view.
+
+The v8.6.1 log does not record which of class lookup, director lookup, raw view
+nil, or type rejection produced the nil result. The class hierarchy above is
+static binary evidence, not a runtime trace of the pointer. It is sufficient
+to reject the old assumption that `openGLView` itself is the UIKit view.
+
+## Runtime projection in v8.6.2
 
 Physics coordinates are not changed. For every enabled processed sample the
 overlay reads sampled ball objects (at most 16) to recover the game's visual
@@ -119,24 +160,34 @@ The coordinate chain is now:
 1. Read parent-space samples: origin, origin plus one horizontal scale, origin
    plus one vertical scale.
 2. Call the existing `_parent` Cocos `convertToWindowSpace:` for each sample.
-   Treat its result as points in `CCDirector.openGLView.bounds`, the render
-   surface.
-3. Resolve `[CCDirector sharedDirector]` and `[director openGLView]`. Ask
-   UIKit to convert each surface point to game-window base coordinates with
-   `[surfaceView convertPoint:point toView:nil]`. This applies the actual
-   surface bounds-to-window geometry, including any offset or scale.
-4. Convert game-window base points to the overlay with the existing
+   Its result is in the Cocos render surface's bounds coordinates. On the
+   viewport-scaled device this is not UIKit window space; the v8.6.0 screenshot
+   measured a compression of about 0.7767 toward the upper left.
+3. Find the live game render view through UIKit. Enumerate the windows of the
+   application's connected `UIWindowScene`s, skipping the probe's own overlay
+   window. Recursively inspect each `window.subviews` tree (depth at most 64,
+   at most 4,096 visited views, at most 64 matches). Accept views that are
+   kind-of the runtime class `CCGLView_MCPlatform`. Keep the largest visible
+   candidate by bounds area; if none is visible, keep the largest candidate.
+4. If an overlay and a game surface exist, ask UIKit to convert each
+   render-surface point to game-window base coordinates with
+   `[surfaceView convertPoint:point toView:nil]`. The receiver is the actual
+   `UIView`, so this applies its real bounds, center, transform, and window
+   placement.
+5. Convert game-window base points to the overlay with the existing
    `[gR4MapView convertPoint:fromView:nil]`.
-5. `SurfaceProjectionBuilder` computes the affine map from raw physics
+6. `SurfaceProjectionBuilder` computes the affine map from raw physics
    `(0,0)`, `(1,0)`, `(0,1)` to those final overlay points. It rejects
    non-finite values and singular maps. Coordinates may be flipped, scaled
    differently per axis, or translated.
 
-The implementation only calls existing Objective-C getters and UIKit view
-conversion. It patches no method and makes no explicit game-memory store.
-Cocos transform getters may refresh engine-owned caches as a side effect; no
-write-watchpoint claim is made about those internal caches. The metadata's
-`writesGameMemory:NO` describes the overlay's own no-game-state-writes policy.
+v8.6.2 does not call `+[CCDirector sharedDirector]` or `-[CCDirector
+openGLView]`. It only reads the live UIKit hierarchy and calls existing view
+conversion methods and the existing parent `convertToWindowSpace:`. It patches
+no method and makes no explicit game-memory store. Cocos transform getters may
+refresh engine-owned caches as a side effect; no write-watchpoint claim is
+made about those internal caches. The metadata's `writesGameMemory:NO`
+describes the overlay's own no-game-state-writes policy.
 
 Projection fails closed. Any missing attached visual, missing usable axis
 sample, missing overlay or game surface view, non-finite conversion, or
@@ -153,23 +204,38 @@ invalidated; no frame-time or dropped-frame claim is made.
 
 `r4_projection_changed` is emitted when validity or the problem mask changes.
 It carries `valid`, `problems`, `problemNames`, the four layout offsets, the
-conversion method name, and the six affine coefficients when valid. v8.6.1
-also adds these fields when the surface view is found:
+conversion method name, and the six affine coefficients when valid. v8.6.2
+adds these diagnostic fields on every projection state change, including
+failure:
 
-- `surfaceViewClass`
-- `surfaceBounds`
-- `surfaceFrameInItsWindow`
+- `surfaceLookup`: the enumeration and selection method.
+- `platformViewClassFound`: whether `NSClassFromString(@"CCGLView_MCPlatform")`
+  resolved at runtime.
+- `scannedWindowCount`: distinct connected-scene windows inspected.
+- `surfaceCandidateCount`: number of matching views found.
+- `surfaceCandidates`: up to 64 strings, each naming the candidate's class,
+  `bounds`, `frameInWindow`, `hidden`, `alpha`, and window class.
 
-These identify the coordinate conversion that actually ran. The alpha
-projection event is additive; event schema remains `10`.
+When a surface was found it also records `surfaceSelection`
+(`largest_visible` or `largest_fallback`), `surfaceViewClass`, `surfaceBounds`,
+`surfaceFrameInItsWindow`, `surfaceWindowClass`, and
+`surfaceContentScaleFactor`. `surfaceBounds` is the view's bounds coordinate
+space; `surfaceFrameInItsWindow` is the same rectangle converted to window
+base coordinates. These fields are additive; event schema remains `10`.
 
-Problem bits now name missing attached visual, missing X scale, missing Y
-scale, failed conversion, degenerate projection, or missing game surface view
-(bit 5, `game_surface_view_unavailable`). `r4_status_changed` continues to
-report `projectionValid` and `projectionProblems` and the R4 panel never calls
-an unavailable projection visible on the table.
+If a future run reports problem 32 again, `platformViewClassFound` and
+`surfaceCandidateCount` distinguish an unresolved class from an empty window
+tree. Candidate descriptions show what the live hierarchy contained. The
+first successful event's bounds/frame and affine coefficients are the evidence
+needed to check the coordinate mapping and alignment on device.
 
-Generic session metadata advertises R4 on-table projection and the v8.6.1
+Problem bits retain their meanings: missing attached visual, missing X scale,
+missing Y scale, failed conversion, degenerate projection, or missing game
+surface view (bit 5, `game_surface_view_unavailable`). `r4_status_changed`
+continues to report `projectionValid` and `projectionProblems`; the renderer
+never draws from an unavailable projection.
+
+Generic session metadata advertises R4 on-table projection and the v8.6.2
 product identity. R4B capability and default-off experimental forecast are
 unchanged.
 
@@ -178,56 +244,67 @@ unchanged.
 All six pure host suites passed locally on Windows with strict `g++`: 3,639
 checks, including 116 for stroke identity and the affine builder. GitHub
 Actions run
-[52292030658](https://github.com/BasedBased2020/8bp-dumper/actions/runs/52292030658)
-completed successfully for code commit
-`b619c400443c01e84bf3261fabe8e92cca1367a1`. Its macOS runner repeated the six
-suites and compiled the arm64 dylib with Xcode 16.4 / iPhoneOS SDK 18.5.
-Pure tests cover stroke identity and the affine builder; the Objective-C/UIKit
-coordinate chain has no host-runnable test and is exercised only by the
-device and by the macOS compile in this revision.
+[52294816431](https://github.com/BasedBased2020/8bp-dumper/actions/runs/52294816431)
+completed successfully on code head
+`ade681a2644e214dad49f8b987595c75a01922e8`: all six strict host suites passed
+again (102 + 166 + 118 + 556 + 2,581 + 116 checks, zero failures), followed
+by the arm64 iOS dylib build with Xcode `16.4 (16F6)`, iPhoneOS SDK `18.5`,
+minimum iOS `15.0`. An earlier dispatch of `6f31956` failed to compile a
+diagnostic field; `ade681a` keeps the selected view separately from its
+string descriptions and removes the deprecated application-windows getter.
+The successful run's compile log has no warnings or errors.
 
-The CI artifact `EightBallDynamicProbeV8_6_1_R4D` is 126,208 bytes, SHA-256
-`c5238967642a3fb7b63462c90e51aa514941e5ac2cf988e393d24704c0267513`.
-It contains:
+The downloaded workflow artifact is `EightBallDynamicProbeV8_6_2_R4E`
+(artifact ID `18049263028`, zip 128,588 bytes, SHA-256
+`3b1bf97c0e1e7103958be1946c743c461b9c1a353a67ca69caea26f449c55ffe`). Its
+overlay dylib is **397,376 bytes**, SHA-256
+`cd2b14dc2c557a014c73d69fcd082a48ffa195d2d771f342e5a0bd7fe0556635`.
+Mach-O header inspection reports file type `DYLIB`, CPU `ARM64`, subtype `0`,
+minimum OS `15.0`; the binary contains the v8.6.2 product identity and the
+new lookup/diagnostic strings, and not the v8.6.1 identity. The same artifact
+also contains a clean arm64 loader shim (51,440 bytes, SHA-256
+`94fe8ead493c7615df16c3c5ea7160ef9b715e434a43382414e5c6779ba38940`); it
+is retained as build evidence and not embedded in the IPA.
 
-- `EightBallOffsetDump.dylib`: 397,152 bytes, Mach-O arm64 file type 6,
-  SHA-256 `b30240aa72f4865a4f1d320337e5381ca419d720687edd645be311ade71d6790`.
-  The product identity, new conversion event text, and
-  `game_surface_view_unavailable` are present in the binary.
-- `libloader`: 51,440 bytes, SHA-256
-  `94fe8ead493c7615df16c3c5ea7160ef9b715e434a43382414e5c6779ba38940`.
-  It is retained as build evidence and is not embedded in the IPA.
+Local artifact copies and the ignored packaging manifest are under
+`C:\Users\User\Documents\deepseek-harness\Clean Work\8bp_build\artifact_v8_6_2_r4e\`.
+Pure tests cover stroke identity and the affine builder; the
+Objective-C/UIKit window traversal and coordinate chain have no
+host-runnable test and are exercised only by the macOS compile and, after the
+operator installs it, the device.
 
 ### Unsigned IPA
 
-`8BallPool_56.36.1_DynamicProbeV8_6_1_R4DFrameCoordinateConversion_UNSIGNED.ipa`
-is 100,431,524 bytes, SHA-256
-`ab4bb0c2487ceaa670443d62579911680416631fe887d4607daede663c124317`.
-It is **unsigned**. It was packaged from the unsigned v8.5 IPA by replacing
-only `Payload/pool.app/Frameworks/EightBallOffsetDump.dylib` with the exact
-downloaded v8.6.1 CI dylib.
+The **unsigned IPA** is
+`C:\Users\User\Documents\deepseek-harness\Clean Work\8bp_build\patched\8BallPool_56.36.1_DynamicProbeV8_6_2_R4EUiKitSurfaceDiscovery_UNSIGNED.ipa`.
+It is **100,434,093 bytes**, SHA-256
+`2738cf1684bc8659f2d17b1adaffcccac308b4cc2cf85f27dcaf9f78e66be6e6`.
+It is not signed for a device.
 
-The packaging script read back all 3,542 entries, passed the archive CRC test,
-and verified all 3,541 non-dylib entries byte-for-byte against the source.
-Archive metadata changed only for the target. The source's existing
-7,206,800-byte embedded `libloader` is preserved with SHA-256
-`6ae6fd2077143790bfcceacf4d6245964f48fc75607520302af753a5f1246365`.
-The ignored packaging manifest is `artifact_v8_6_1_r4d/package_manifest.json`.
+The packaging base was the verified v8.5.0 unsigned IPA (SHA-256
+`4ffcb10e02da86e2be00e6c32f5971fdf1e344c2919f0f207bfbb8a3256f4d52`), used
+only as a container. Only
+`Payload/pool.app/Frameworks/EightBallOffsetDump.dylib` was replaced, with
+the exact CI artifact dylib above. The zip CRC test passed; all **3,542**
+entries were read back, and **3,541** entries are byte-for-byte unchanged.
+The existing embedded loader (7,206,800 bytes, SHA-256
+`6ae6fd2077143790bfcceacf4d6245964f48fc75607520302af753a5f1246365`) was
+preserved as in prior releases. The package manifest is
+`artifact_v8_6_2_r4e/package_manifest.json`. Archive validation does not
+establish device execution or rendering.
 
-### Previous v8.6.0 artifacts
+### Historical builds
 
-The v8.6.0 R4C dylib (SHA-256
-`563e0a270e7959ad58885f6b03c9718ad2d55d9e72b2fb756c3baaf9a5812076`)
-and unsigned IPA (SHA-256
-`3b89dd400f613f97f9a7bb6c2b825fa314be4f100eaa7ef23312fae9f8ef84ea`)
-remain historical artifacts. They are not the corrected build.
+v8.6.1 R4D's compiled artifact and unsigned IPA remain historical, unmodified
+evidence of the failed lookup. The original v8.6.0 remains misaligned. Neither
+is corrected in place.
 
-## Pending validation
+## Validation still required
 
-**v8.6.1 has not been run on a real device or game frame.** The new UIKit
-coordinate conversion, resulting alignment, rendering, and performance are
-unconfirmed. CI success proves compilation and packaging only. The supplied
-screenshot documents the v8.6.0 misalignment; it is not a validation of this
-revision. A new screenshot and the new `r4_projection_changed` fields are
-needed to confirm that paths now sit on the balls. The forecast remains
-experimental and uncalibrated.
+**v8.6.2 has not been run on a real device or game frame.** CI success proves
+compilation, and packaging readback proves archive integrity only. The
+supplied v8.6.1 logs establish its projection failure, not the new surface
+selection or alignment. A signed install of v8.6.2 needs a screenshot with
+observed trails on the balls and the new `r4_projection_changed` fields
+(preferably a valid event with coefficients plus the UIKit candidate
+diagnostics). The forecast remains experimental and uncalibrated.
