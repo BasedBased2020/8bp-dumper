@@ -1,14 +1,15 @@
 # v8.3.0 — guarded configurable spin / English (R3)
 
-**Implementation status: host-tested and compiled for arm64 iOS in GitHub Actions; device behavior is not yet validated for R3.** The package is built from the same overlay that retains v7 automatic aim and the guarded v8.2 R2 power controls. Aim, power and spin are three separate arms and cannot be active together.
+**Implementation status: host-tested and compiled for arm64 iOS in GitHub Actions; the first operator-supplied device run shows R3 native delivery, exact raw readback and a launch-spin difference on three real shots.** The full signed-axis physics map and retained-feature cooperation are still pending. The package is built from the same overlay that retains v7 automatic aim and the guarded v8.2 R2 power controls. Aim, power and spin are three separate arms and cannot be active together.
 
-The operator reported that **all v8.2.0 checks passed**, including configurable power and Automatic Aim cooperation. That is an operator report, not an instrumented result measured in this workspace. No v8.3 device log or operator result has been supplied yet. This guide separates the raw-verified R2 baseline, static analysis of the game, host-tested code, and the still-pending R3 device checks.
+The operator reported that **all v8.2.0 checks passed**, including configurable power and Automatic Aim cooperation. That is an operator report, not an instrumented result measured in this workspace. The v8.3.0 R3 evidence now supplied is an operator-supplied device capture, decoded and compared against its event stream in this workspace; the workspace did not run the device. It contains three successful guarded real shots and one safe inactivity timeout. The operator has not yet reported the visible cue-ball response or panel wording. This guide separates the earlier raw-verified R2 baseline, static analysis of the game, host-tested code, and the new R3 run evidence.
 
 ## Version and retained features
 
 | Item | v8.3.0 |
 |---|---|
-| Probe version in session metadata | `8.3.0` |
+| Probe version in `session_configured` event | `8.3.0` |
+| Shared product label / session-file version | **Known defect:** the run still labels these `v8.2.0-PowerAim` / `8.2.0`; see the first-run evidence below |
 | Event schema | `7` |
 | Raw trace magic / record | `8BPTRC04` / v1, 3944 bytes, unchanged |
 | Run mode | `automatic_direct_pot_aim_guarded_r2_power_and_guarded_r3_spin` |
@@ -85,7 +86,7 @@ Buttons are disabled while Master is off or any trial phase is busy. The fixed-w
 
 ## R3 event reference
 
-All events are JSON lines in the existing `8bp_v8_events_*.jsonl` stream, with `probeVersion:"8.3.0"` and `eventSchema:7` in session metadata. Raw trace samples are unchanged. Event names below are new in v8.3.0 and do not replace v7/R2 events.
+All events are JSON lines in the existing `8bp_v8_events_*.jsonl` stream. `session_configured` reports `probeVersion:"8.3.0"` and `eventSchema:7`. The shipped build's shared `product` labels and its separate `session_*.json` still say v8.2.0 because those strings were not updated; this is a telemetry-label defect, documented under the first device run below. Raw trace samples are unchanged. Event names below are new in v8.3.0 and do not replace v7/R2 events.
 
 | Event | Meaning |
 |---|---|
@@ -115,23 +116,54 @@ The copied raw evidence in the workspace is v8.2.0, mode 7, session `80f781cb19d
 
 Consequently those logs validate the R2 starting point and establish a confound-free baseline for later comparison; they are **not R3 validation**. The operator's v8.2.0 pass report is recorded separately as operator-reported and no extra logs were requested for it.
 
-### R3 still needs device evidence
+### First operator-supplied v8.3.0 R3 device run
 
-No R3 run is claimed. To move R3 from implemented to device-validated, supply normal probe session/events/raw trace plus concise operator observations. A useful acceptance sequence is:
+Run `20261228_091219Z`, trace session `2f0a6539ef8dc2eb`. The operator supplied two trace chunks, the event stream and the session file. Both chunks decode with the shared v1 layout. They contain 17,015 + 4,122 = **21,137 consecutive samples**, with no missing sample across the chunk boundary. All 30 event sequence numbers are consecutive, and sampled launch fields equal the raw records bit for bit. File hashes, measurements and the decoder are in the workspace evidence directory `8bp_build/device_v8_3_0_20261228_091219Z/` and `8bp_build/r3_research/analyze_r3_device.py`; these are outside the repository.
 
-1. **Load/identity:** install the signed build prepared from the v8.3.0 artifact by the operator's usual method. Session metadata says probe `8.3.0`, schema `7`. This workspace does not sign or install IPAs.
-2. **Natural/zero-English baseline:** use Control mode or ordinary game input on comparable shots. Record raw `english.*` during a natural touch and the cue-ball spin/trajectory with no English. Establish normal rolling/contact spin for the same shot type and power; do not classify any nonzero `spinX/Y/Z` as control success.
-3. **Real guard delivery:** select a nonzero valid axis target, arm on the local turn, touch/drag the game English control, pull and launch normally. Expected event chain is `spin_trial_armed` → `spin_guard_engaged` → `spin_launch_observed` (or an explicit refusal/cancel with reason). Verify `spinGuardUpdateCalls > 0` or `spinGuardSetCalls > 0` as applicable, `spinGuardInputsReplaced > 0` when a natural incoming vector differs, `writePerformed:true`, `directStoresIssued:0`, and a nonzero removal at launch (`spinGuardEngaged:false`, `spinGuardReleasedAtLaunch:true`). Compare raw sampled `english.englishX/Y` and animation target to the requested binary64 vector at and after launch. A call count alone is not raw readback proof.
-4. **Signs and magnitudes:** repeat with distinct valid targets covering +X, −X, +Y, −Y and at least one diagonal such as `(60,80)` or `(70,70)`, plus a smaller magnitude on an axis. Match aim/power/shot geometry where practical. Build a table of requested vector, guard substitutions, raw English readback, immediate cue-ball spinX/Y/Z, launch velocity and observed trajectory. Record whether signs, directions and magnitude ordering are repeatable. Negative tests at the rim are already host-tested; a device outside-disk press should show no target change.
-5. **Fail-closed/lifecycle:** confirm turning Arm or Master off before launch yields `spin_trial_cancelled` with no later launch event for that trial; after Master-off the game's English drags behave normally. A real armed trial with no touch and no power activity should cancel after about 10 s. Arming/dry-run during aim or power should be unavailable; power/aim while spin is armed should be unavailable.
-6. **Retained cooperation:** re-exercise R2 configurable power and automatic aim in v8.3.0 after adding spin. v8.2.0's pass is operator-reported, not a substitute for checking this new binary. Since arms are exclusive, verify each retained feature in its own trial and verify the other switches/selection controls are gated while one is active.
+`session_configured` reports probe `8.3.0`, schema `7`, the combined guarded mode and all three runtime features including `r3_guarded_configurable_spin`. There is no aim `trial_armed` event and no power-guard trial. R3 was the only active write arm. Raw cue power showed an ordinary manual pull; at launch it was `1.0`, `1.0` and `0.7894` in the three real trials.
 
-Acceptance is more than “spin became nonzero.” Evidence should show the native target delivered, raw English readback, disarm at launch, and a repeatable spin/trajectory difference from the zero-English baseline that tracks signs and magnitude. Until those are reported, R3 device behavior, physical top/back mapping, shot-consumer strength and safety across game modes remain unvalidated.
+**Telemetry-label defect in the shipped build.** The separate session file says `probeVersion:"8.2.0"` and the old control mode; all 30 event `product` strings say `EightBallDynamicProbe-v8.2.0-PowerAim`. Source explains it: `Probe.mm:532-533` and `AimSolveOverlay.mm:466` were left hard-coded to v8.2, while the actual configuration emitted in seq 1 reports 8.3.0. Also, `mode_selected` seq 8 says `kind:"auto_aim_write"` merely because legacy `currentKindName` returns that string whenever dry-run is false (`AimSolveOverlay.mm:945-947`); no aim arm event exists. These are diagnostic defects, not evidence that an R2-only/v8.2 binary ran. A future build should derive the labels from one version constant and give the dry-run mode a neutral name.
+
+Observed delivery and raw readback:
+
+| Trial | R3 mode / request | Result | Calls interposed | Inputs replaced | Raw native English |
+|---:|---|---|---:|---:|---|
+| 1 | Control, `(0,0)` | launch sample 9958 | none; no guard | 0 | `(0,0)` throughout 860 tracking samples |
+| 2 | Real, `(+1,0)` | timeout, sample 14160 | 0 | 0 | `(0,0)` throughout 602 guarding samples |
+| 3 | Real, `(+1,0)` | launch sample 15951 | 92 (43 update, 49 set) | 45 | `0→+1.0`, Y zero, first exact at sample 15612; 340 of 809 guarding samples at requested bits |
+| 4 | Real, `(+1,0)` | launch sample 16939 | 75 (35 update, 40 set) | 37 | started at zero; `0→+1.0`, first exact at sample 16742; 198 of 282 guarding samples at requested bits |
+| 5 | Real, `(+1,0)` | launch sample 19829 | 24 (10 update, 14 set) | 12 | started at zero; `0→+1.0`, first exact at sample 19518; 312 of 530 guarding samples at requested bits |
+
+- Requested and launched English bits were X `0x3ff0000000000000` (`+1.0`) and Y `0x0000000000000000` (`+0.0`). Raw animation target was the same exact pair. Event native errors were zero and its exact-bits checks true. Each event's English, animation-target, cue velocity and spin values match the raw record at its launch sample bit for bit.
+- The first replaced incoming vectors were `(-0.2509711104600687,+0.22352074563716312)`, `(+0.3513589658568622,+0.1701895019618553)` and `(-0.1913652348309387,-0.3035178871441408)`. They were clearly not the requested vector. The remaining calls already carried the requested bits and were counted as equal-value interpositions. `writesIssued` here means accessor-argument substitutions, not direct stores.
+- Native animation was active around delivery: raw animation time was positive in 45, 36 and 11 samples in trials 3–5, reaching about `0.02332966666930588`, with animation speed X `25.0`. At each launch event `writePerformed:true`, `directStoresIssued:0`, `spinGuardReleasedAtLaunch:true`, `spinGuardEngagedAfterCall:false`. The zero direct-store field is emitted as a constant by construction; source review confirms there is no R3 memory store, only invocation of the saved original method with the selected vector. The raw state change and animation observations corroborate that native path.
+- Trial 2 confirms the untouched timeout path: reason `inactivity_timeout_no_english_call_no_power_activity`, elapsed 10.001118 s, zero calls/substitutions, native current and animation target still `(0,0)`, release true. The guard did not force the target while the control was idle.
+- After real launches the raw native current English returns to zero at samples 15968, 17424 and 20188, respectively; after trial 5 it stays zero through the final sample. This is consistent with release. However, the raw **animation target** remains `(+1.0,0.0)` from first delivery through the final sample, including while current English is back at zero. Trials 4 and 5 still started with current English zero and each took a new native call to transition it. This residual native target is not an armed guard, but its visual or next-shot effect is not established; clearing or accepting it is a follow-up item.
+
+**Raw launch spin.** Reading `balls[0]` directly from the launch records (and confirming equality with the event fields) gives:
+
+| Case | Power | Cue velocity X,Y | Launch spin X,Y,Z | Initial flight |
+|---|---:|---|---|---|
+| Trial 1 control, `(0,0)` | 0.5773 | −176.524737, −91.113608 | −1.182710, +2.291398, **0** | Z exactly zero through first velocity jump; 6 samples |
+| Trial 3 real, `(+1,0)` | 1.0 | −599.976972, −279.993668 | −1.090477, +2.336700, **+66.274821** | Z +66.274821→+64.510821, all positive; 12 samples |
+| Trial 4 real, `(+1,0)` | 1.0 | −661.070888, +51.519767 | +0.150266, +1.928122, **+66.323821** | Z +66.323821→+64.706821, all positive; 11 samples |
+| Trial 5 real, `(+1,0)` | 0.7894 | −113.518085, +338.910102 | +1.833832, +0.614243, **+35.819580** | Z +35.819580→+34.349580, all positive; 10 samples |
+
+The sampling window ends immediately before the first abrupt cue velocity change. The three real shots requested the same native +100% side-X vector, traveled along three different launch directions, and all launched with strong positive Z spin. The two full-power shots differ in Z by only about 0.049 raw units. The zero-English control's Z was exactly zero before its first collision. Spin X/Y at launch is not the distinguishing component. Post-contact Z is not a clean effect measure: it changes sharply at collisions in real shots and even the control later develops nonzero Z from cushion contact. These observations establish a launch-state spin difference consistent with requested English reaching the shot; they do not by themselves quantify the visible curve or pocket result.
+
+R3 raw native delivery and induced launch spin are now device-observed. The remaining acceptance work is:
+
+1. **Signs and magnitude:** exercise negative side X, vertical ±Y, a diagonal and smaller requested magnitudes, with comparable aim/power where practical. Record visible cue-ball path, spin X/Y/Z and shot outcome. Only side +100%, vertical 0% was shot for real in this run, so right/left/top/back physical naming and dose ordering remain unvalidated.
+2. **Lifecycle beyond natural timeout:** this run proves normal release at launch and timeout with no calls. Explicit Arm-off/Master-off cancellation during guarding and post-off ordinary drags are not exercised here.
+3. **Retained cooperation in v8.3.0:** re-exercise R2 configurable power and automatic aim in this binary. Their v8.2.0 pass is operator-reported and is not evidence for this build. No aim or R2 trial appears in the supplied v8.3.0 stream.
+4. **Operator observation:** the files do not contain what the panel visually displayed, whether the cue ball behaved as expected on screen, or whether any shot pocketed.
+
+Until those are reported, the full signed-axis physics mapping, shot-consumer strength and retained-feature cooperation remain pending. “Spin became nonzero” alone is not the acceptance standard; the evidence above instead ties an exact native target transition to a launch-spin difference against the zero-English control.
 
 ## Known limits
 
-- Static native disassembly and host tests cannot execute the iOS hook. The first real-device arm is the first runtime test of the method IMP replacement; Control mode is available first and never installs it.
-- The exact concrete local `playTurn:` consumer was not recovered. `mEnglish`, animation and callback are strongly indicated, but shot-physics consumption and magnitude are inferred, not raw-proven for R3.
+- Static native disassembly and host tests cannot execute the iOS hook. The first operator-supplied device run now records the guard binding and interposing calls on the device; that evidence supersedes the earlier pre-run status. It does not establish behavior in other game modes or every lifecycle path.
+- The exact concrete local `playTurn:` consumer was not recovered. The first run now observes exact native English readback, animation activity and a large positive launch Z-spin difference on three +X shots against a zero-English control. The consumer's identity and full signed physical response, strength and trajectory mapping are still inferred rather than established by tracing that method.
 - R3 changes the control vector through native methods, not the physics engine or `Ball` fields. It does not guarantee pocketing, legal shots, a particular spin level, or that the game uses the full magnitude.
 - Only the exact bound `VisualEnglishControl` is interposed. Different controls/receivers pass through; a replaced control cancels at the next sample. A control method invoked from another thread can still see the engaged atomic target, but counters are relaxed atomics and the expected use is the game's main thread.
 - The guard remains installed in passive pass-through after its first real arm; it is disarmed, not unloaded. Restoring original IMPs is not attempted because that would race in-flight message dispatch.
@@ -165,4 +197,4 @@ Final source commit: `76ab1ee0a96f8839345dadec3acbf81801e6cca0` (the first imple
 
 The IPA is outside the git repository at `8bp_build/patched/8BallPool_56.36.1_DynamicProbeV8_3_0_GuardedSpin_UNSIGNED.ipa`. It was built from the verified v8.2.0 unsigned IPA (`00ffb733…4385c`) by replacing only `Payload/pool.app/Frameworks/EightBallOffsetDump.dylib` with the final CI artifact's dylib. Independent post-package audit re-read both archives: ZIP CRC test `ok`, 3,542 entries, 3,541 unchanged entries have identical decompressed content and identical ZIP metadata (CRC, sizes, compression, dates, permissions/attributes, flags, comments/extras), and the replacement entry keeps the original packaging metadata and mode `100755`. Embedded dylib equals the CI artifact byte-for-byte; old dylib SHA-256 was `6adba58d…f27`. The new dylib is **not signed for device installation**. Detailed audit: `8bp_build/artifact_v8_3_0_guarded_spin/independent_audit.json`.
 
-CI compiled both Objective-C++/C sources for iPhoneOS and produced the arm64 library, ran all three pure host suites, and uploaded the artifact. These facts validate compilation, linkage and host policy only. No CI step or local test ran the hook on iOS, so there is no R3 device result to report.
+CI compiled both Objective-C++/C sources for iPhoneOS and produced the arm64 library, ran all three pure host suites, and uploaded the artifact. Those CI facts validate compilation, linkage and host policy only; CI did not run the hook on iOS. The separate first operator-supplied device run is recorded under Validation status above.
