@@ -2,10 +2,15 @@ name: Build 8BP dynamic probe v8.9.0 Native Forecast Experimental
 
 on:
   workflow_dispatch:
+    inputs:
+      runner_label:
+        description: macOS runner image
+        required: false
+        default: macos-14
 
 jobs:
   build:
-    runs-on: macos-15-intel
+    runs-on: ${{ inputs.runner_label || 'macos-14' }}
     steps:
       - uses: actions/checkout@v4
 
