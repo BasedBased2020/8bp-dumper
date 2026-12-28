@@ -374,7 +374,10 @@ static UIColor *R4SpeedColor(double speed) {
     [text drawAtPoint:CGPointMake((self.bounds.size.width - size.width) * 0.5, y) withAttributes:attributes];
 }
 
-- (void)drawHoldCard:(NSString *)headline detail:(NSString *)detail border:(uint32_t)borderRGB {
+- (void)drawHoldCard:(NSString *)headline
+               detail:(NSString *)detail
+               border:(uint32_t)borderRGB
+               footer:(NSString *)footer {
     const CGRect bounds = self.bounds;
     UIBezierPath *card = [UIBezierPath bezierPathWithRoundedRect:bounds cornerRadius:12.0];
     [R4Color(0x0c131c, 0.965) setFill];
@@ -393,7 +396,7 @@ static UIColor *R4SpeedColor(double speed) {
     [self drawCenteredText:detail y:bounds.size.height * 0.5 + 3.0
                       font:[UIFont monospacedSystemFontOfSize:9.0 weight:UIFontWeightRegular]
                      color: R4Color(0x94a7b5, 1.0)];
-    [self drawCenteredText:@"MAP AND TRACKS HIDDEN - FAIL CLOSED" y:bounds.size.height - 22.0
+    [self drawCenteredText:footer y:bounds.size.height - 22.0
                       font:[UIFont systemFontOfSize:8.0 weight:UIFontWeightSemibold]
                      color: R4Color(0x94a7b5, 0.9)];
 }
@@ -402,15 +405,24 @@ static UIColor *R4SpeedColor(double speed) {
     (void)rect;
     if (!_enabled || !_hasAnalysis) return;
     const eightball_r4::Analysis &a = _analysis;
+    if (a.acceptedSnapshots == 0 && a.rejectedSnapshots == 0 && a.sampleNo == 0) {
+        [self drawHoldCard:@"WAITING FOR FIRST SAMPLE"
+                     detail:@"READ-ONLY TABLE MAP ENABLED"
+                     border:0x39d6cb
+                     footer:@"GEOMETRY AND BALLS ARE READ ONLY"];
+        return;
+    }
     if (!a.snapshotValid) {
         NSString *detail = [NSString stringWithFormat:@"REASON MASK 0x%x  /  %llu REJECTED",
                             a.snapshotProblems, (unsigned long long)a.rejectedSnapshots];
-        [self drawHoldCard:@"NO VALID SNAPSHOT" detail:detail border:0xffb454];
+        [self drawHoldCard:@"NO VALID SNAPSHOT" detail:detail border:0xffb454
+                    footer:@"MAP AND TRACKS HIDDEN - FAIL CLOSED"];
         return;
     }
     if (!a.geometryValid) {
         NSString *detail = [NSString stringWithFormat:@"%d BALLS SAMPLED  /  NO STALE TABLE DRAWN", a.trackedBallCount];
-        [self drawHoldCard:@"TABLE GEOMETRY UNAVAILABLE" detail:detail border:0xffb454];
+        [self drawHoldCard:@"TABLE GEOMETRY UNAVAILABLE" detail:detail border:0xffb454
+                    footer:@"MAP AND TRACKS HIDDEN - FAIL CLOSED"];
         return;
     }
 
