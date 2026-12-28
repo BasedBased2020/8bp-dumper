@@ -10,6 +10,7 @@
 
 #include "TableAnalysis.h"
 #include "TrajectoryPrediction.h"
+#include "EngineeredGuidelines.h"
 #include "TrajectorySurface.h"
 #include "ProbeLayout.h"
 #include "ProbeIdentity.h"
@@ -67,6 +68,9 @@ static BOOL gR4PredictionEnabled = NO;
 static int gR4ForecastCountdown = 0;
 static BOOL gR4ForecastWasActive = NO;
 static eightball_r4::TrajectoryForecast gR4Forecast = {};
+static int gR4GuidelinesCountdown = 0;
+static BOOL gR4GuidelinesWasValid = NO;
+static eightball_r4::PreShotForecast gR4Guidelines = {};
 static eightball_r4::SurfaceProjection gR4SurfaceProjection = {};
 static uint32_t gR4ProjectionProblems = 0;
 static int gR4ProjectionLogState = -1;
@@ -167,6 +171,27 @@ static NSMutableDictionary *R4SummaryFields(const eightball_r4::Analysis &a,
             @"pointsTruncated": @(p.pointsTruncated),
         }];
     }
+    NSMutableArray *guidelinePaths = [NSMutableArray arrayWithCapacity:16];
+    const eightball_r4::PreShotForecast &pre = gR4Guidelines;
+    for (int n = 0; n < eightball_r4::kMaxBalls; n++) {
+        const eightball_r4::ForecastTrajectory &p = pre.paths[n];
+        if (!p.hasPath) continue;
+        [guidelinePaths addObject:@{
+            @"number": @(p.number),
+            @"outcome": [NSString stringWithUTF8String:eightball_r4::GuidelineOutcomeName(p.outcome)],
+            @"scope": @(p.scope),
+            @"pocketIndex": @(p.pocketIndex),
+            @"ballContacts": @(p.ballContacts),
+            @"railContacts": @(p.railContacts),
+            @"predictedSeconds": @(p.predictedSeconds),
+            @"endX": @(p.end.x),
+            @"endY": @(p.end.y),
+            @"pointCount": @(p.pointCount),
+            @"pointsTruncated": @(p.pointsTruncated),
+            @"markerStyle": [NSString stringWithUTF8String:eightball_r4::GuidelineMarkerStyleName(
+                eightball_r4::GuidelineMarkerStyleForBall(p.number))],
+        }];
+    }
     return [@{
         @"summaryKind": kind ?: @"periodic",
         @"sampleNo": @(a.sampleNo),
@@ -202,6 +227,25 @@ static NSMutableDictionary *R4SummaryFields(const eightball_r4::Analysis &a,
         @"forecastSteps": @(f.steps),
         @"forecastPaths": forecastPaths,
         @"forecastQualitativeScope": @"descriptive model complexity only; no calibrated probability",
+        @"guidelinesEnabled": @(gR4PredictionEnabled),
+        @"guidelinesValid": @(pre.valid),
+        @"guidelinesCompleted": @(pre.completed),
+        @"guidelinesTimedOut": @(pre.timedOut),
+        @"guidelinesProblems": @(pre.problems),
+        @"guidelinesSampleNo": @(pre.sampleNo),
+        @"guidelinesAimRadians": @(pre.aimRadians),
+        @"guidelinesPower": @(pre.power),
+        @"guidelinesLaunchSpeed": @(pre.launchSpeed),
+        @"guidelinesOnTableCount": @(pre.onTableCount),
+        @"guidelinesPathCount": @(pre.pathCount),
+        @"guidelinesMovingPathCount": @(pre.movingPathCount),
+        @"guidelinesCompletedPathCount": @(pre.completedPathCount),
+        @"guidelinesPocketCandidateCount": @(pre.pocketCandidateCount),
+        @"guidelinesUnresolvedCount": @(pre.unresolvedCount),
+        @"guidelinesSimulatedSeconds": @(pre.simulatedSeconds),
+        @"guidelinesSteps": @(pre.steps),
+        @"guidelinesPaths": guidelinePaths,
+        @"guidelinesQualitativeScope": @"deterministic approximate rollout; not a calibrated probability or guarantee",
     } mutableCopy];
 }
 
@@ -411,15 +455,45 @@ static BOOL R4StrokeOnTablePath(CGContextRef context,
     return YES;
 }
 
+// Terminal circles use the same calibrated topology-to-surface mapping and the
+// same identity palette as the paths. Solids and the cue are filled discs;
+// stripes are outline-only rings, never filled or tinted with a white core.
+static BOOL R4DrawEndpointMarker(CGContextRef context, int number,
+                                 eightball_r4::Vec2 position) {
+    const int style = eightball_r4::GuidelineMarkerStyleForBall(number);
+    if (!context || style == eightball_r4::kGuidelineMarkerNone) return NO;
+    eightball_r4::SurfaceStroke stroke;
+    if (!eightball_r4::SurfaceStrokeForBall(number, &stroke)) return NO;
+    eightball_r4::SurfacePoint point;
+    if (!gR4SurfaceProjection.Map(position.x, position.y, &point)) return NO;
+    const CGFloat radius = style == eightball_r4::kGuidelineMarkerFilled ? 3.1 : 4.2;
+    const CGRect box = CGRectMake((CGFloat)point.x - radius, (CGFloat)point.y - radius,
+                                  radius * 2.0, radius * 2.0);
+    CGContextSaveGState(context);
+    CGContextSetShouldAntialias(context, true);
+    if (style == eightball_r4::kGuidelineMarkerFilled) {
+        CGContextSetFillColorWithColor(context, R4Color(stroke.rgb, 1.0).CGColor);
+        CGContextFillEllipseInRect(context, box);
+    } else {
+        CGContextSetStrokeColorWithColor(context, R4Color(stroke.rgb, 1.0).CGColor);
+        CGContextSetLineWidth(context, 1.9);
+        CGContextStrokeEllipseInRect(context, box);
+    }
+    CGContextRestoreGState(context);
+    return YES;
+}
+
 @interface EightBallR4MapView : UIView {
     eightball_r4::Analysis _analysis;
     eightball_r4::TrajectoryForecast _forecast;
+    eightball_r4::PreShotForecast _guidelines;
     BOOL _enabled;
     BOOL _hasAnalysis;
     BOOL _forecastEnabled;
 }
 - (void)updateWithAnalysis:(const eightball_r4::Analysis *)analysis
                   forecast:(const eightball_r4::TrajectoryForecast *)forecast
+                guidelines:(const eightball_r4::PreShotForecast *)guidelines
            forecastEnabled:(BOOL)forecastEnabled
                    enabled:(BOOL)enabled;
 @end
@@ -442,16 +516,19 @@ static BOOL R4StrokeOnTablePath(CGContextRef context,
         _forecastEnabled = NO;
         std::memset(&_analysis, 0, sizeof(_analysis));
         std::memset(&_forecast, 0, sizeof(_forecast));
+        std::memset(&_guidelines, 0, sizeof(_guidelines));
     }
     return self;
 }
 
 - (void)updateWithAnalysis:(const eightball_r4::Analysis *)analysis
                   forecast:(const eightball_r4::TrajectoryForecast *)forecast
+                guidelines:(const eightball_r4::PreShotForecast *)guidelines
            forecastEnabled:(BOOL)forecastEnabled
                    enabled:(BOOL)enabled {
     std::memcpy(&_analysis, analysis, sizeof(_analysis));
     std::memcpy(&_forecast, forecast, sizeof(_forecast));
+    std::memcpy(&_guidelines, guidelines, sizeof(_guidelines));
     _hasAnalysis = YES;
     _enabled = enabled;
     _forecastEnabled = forecastEnabled;
@@ -489,6 +566,29 @@ static BOOL R4StrokeOnTablePath(CGContextRef context,
             eightball_r4::SurfaceStroke stroke;
             if (!eightball_r4::SurfaceStrokeForBall(p.number, &stroke)) continue;
             R4StrokeOnTablePath(context, p.points, p.pointCount, stroke);
+            R4DrawEndpointMarker(context, p.number, p.end);
+        }
+    }
+
+    // Pre-shot prediction from current aim and power. These paths are drawn
+    // only while the sampler is settled and aiming; motion clears the model,
+    // at which point the observed trails and live forecast above take over.
+    if (_forecastEnabled && _guidelines.valid) {
+        for (int n = 0; n < eightball_r4::kMaxBalls; n++) {
+            const eightball_r4::ForecastTrajectory &p = _guidelines.paths[n];
+            if (!p.hasPath || p.number != n) continue;
+            if (p.outcome == eightball_r4::kGuidelineResting) continue;
+            if (p.pointCount < 2 || p.pointCount > eightball_r4::kForecastMaxPathPoints) continue;
+            eightball_r4::SurfaceStroke stroke;
+            if (!eightball_r4::SurfaceStrokeForBall(p.number, &stroke)) continue;
+            R4StrokeOnTablePath(context, p.points, p.pointCount, stroke);
+        }
+        // One terminal circle per on-table ball, including an untouched ball
+        // whose predicted endpoint is its current resting position.
+        for (int n = 0; n < eightball_r4::kMaxBalls; n++) {
+            const eightball_r4::ForecastTrajectory &p = _guidelines.paths[n];
+            if (!p.hasPath || p.number != n) continue;
+            R4DrawEndpointMarker(context, n, p.end);
         }
     }
 }
@@ -510,11 +610,14 @@ UIView *EightBallR4CreateView(void) {
 static void R4ResetRuntimeState(void) {
     gR4Analyzer.Reset();
     std::memset(&gR4Forecast, 0, sizeof(gR4Forecast));
+    std::memset(&gR4Guidelines, 0, sizeof(gR4Guidelines));
     std::memset(&gR4SurfaceProjection, 0, sizeof(gR4SurfaceProjection));
     gR4ProjectionProblems = 0;
     gR4ProjectionLogState = -1;
     gR4ForecastCountdown = 0;
     gR4ForecastWasActive = NO;
+    gR4GuidelinesCountdown = 0;
+    gR4GuidelinesWasValid = NO;
     gR4GeometryCountdown = 0;
     gR4SummaryCounter = 0;
     gR4UiCounter = 0;
@@ -530,7 +633,7 @@ static void R4PublishViewAndPanel(BOOL notifyPanel) {
     if (gR4MapView) {
         eightball_r4::Analysis copy;
         gR4Analyzer.CopyAnalysis(&copy);
-        [gR4MapView updateWithAnalysis:&copy forecast:&gR4Forecast
+        [gR4MapView updateWithAnalysis:&copy forecast:&gR4Forecast guidelines:&gR4Guidelines
                      forecastEnabled:(gR4Enabled && gR4PredictionEnabled) enabled:gR4Enabled];
     }
     if (notifyPanel && gR4ChangeHandler) gR4ChangeHandler();
@@ -805,14 +908,16 @@ void EightBallR4Configure(NSString *directory, NSString *stamp, uint64_t session
     if (gR4MapView) {
         eightball_r4::Analysis copy;
         gR4Analyzer.CopyAnalysis(&copy);
-        [gR4MapView updateWithAnalysis:&copy forecast:&gR4Forecast forecastEnabled:NO enabled:NO];
+        [gR4MapView updateWithAnalysis:&copy forecast:&gR4Forecast guidelines:&gR4Guidelines forecastEnabled:NO enabled:NO];
     }
     R4Emit(@"r4_session_configured", @{
-        @"feature": @"r4_read_only_on_table_analysis_with_opt_in_experimental_trajectory_forecast",
-        @"mode": @"on_table_identity_trails_and_opt_in_deterministic_trajectory_forecast",
+        @"feature": @"EngineeredGuidelines",
+        @"mode": @"one_read_only_switch_observed_identity_trails_preshot_all_ball_rollout_and_predicted_endpoints",
         @"enabledByDefault": @NO,
         @"predictionEnabledByDefault": @NO,
-        @"predictionControlIndependent": @YES,
+        @"predictionArmedWhenGuidelinesEnabled": @YES,
+        @"predictionControlIndependent": @NO,
+        @"predictionControlLabel": @"Engineered Guidelines",
         @"predictionRequiresTableMapEnabled": @YES,
         @"predictionRefreshEveryEnabledSamples": @(kR4ForecastRefreshSamples),
         @"writesGameMemory": @NO,
@@ -839,7 +944,7 @@ void EightBallR4Configure(NSString *directory, NSString *stamp, uint64_t session
         @"statePolicy": @"raw state 1 tracked; other states transitional or absent and never forecast bodies or obstacles; potted count not used",
         @"motionPolicy": @"hysteresis on sampled velocity magnitude; trail is recent observed movement",
         @"prediction": @YES,
-        @"predictionMode": @"experimental_deterministic_physics_forecast_from_sampled_state_only",
+        @"predictionMode": @"pre_shot_deterministic_rollout_from_current_aim_power_and_settled_ball_state_then_live_observed_motion_forecast",
         @"predictionExecutesShots": @NO,
         @"predictionWritesGameMemory": @NO,
         @"predictionProbabilities": @NO,
@@ -863,16 +968,39 @@ void EightBallR4Configure(NSString *directory, NSString *stamp, uint64_t session
             @"pocketCaptureRadius": @(eightball_r4::kForecastPocketCaptureRadius),
         },
         @"predictionCalibration": @"one_56.36.1_device_trace_offline_only; experimental_short_horizon_not_calibrated_probabilities",
+        @"guidelinesCalibration": @"three_56.36.1_traces_offline_fit_and_backtest_only; approximate_not_device_verified_precision_or_probability",
+        @"guidelinesEnabledByDefault": @NO,
+        @"guidelinesLaunchSpeedFormula": @"663.06*(1-sqrt(1-power))",
+        @"guidelinesCoefficients": @{
+            @"ballRestitution": @(eightball_r4::kGuidelineBallRestitution),
+            @"slidingDeceleration": @(eightball_r4::kGuidelineSlideDecel),
+            @"rollingDeceleration": @(eightball_r4::kGuidelineRollDecel),
+            @"spinTransfer": @(eightball_r4::kGuidelineSpinTransfer),
+            @"cushionNormalRestitution": @(eightball_r4::kGuidelineCushionNormal),
+            @"cushionTangentRetention": @(eightball_r4::kGuidelineCushionTangent),
+            @"cushionSpinNormalRetention": @(eightball_r4::kGuidelineCushionSpinNormal),
+            @"cushionSpinTangentRetention": @(eightball_r4::kGuidelineCushionSpinTangent),
+            @"pocketCaptureRadius": @(eightball_r4::kGuidelinePocketRadius),
+            @"initialSurfaceSpeed": @(eightball_r4::kGuidelineInitialSurfaceSpeed),
+        },
+        @"guidelinesRefreshEveryEnabledSamples": @(kR4ForecastRefreshSamples),
+        @"guidelinesInputPolicy": @"normal game mode, settled on-table tracks, no transitions, aiming power held; current sampled guide angle and cue power; zero game writes",
+        @"guidelineOutcomes": @[@"resting", @"stop", @"pocket_candidate", @"time_limit", @"rail_unresolved"],
+        @"guidelineMarkerPolicy": @{
+            @"cue0": @"filled", @"solids1to8": @"filled", @"stripes9to15": @"outline_only",
+            @"palette": @"same ball identity colour as path", @"occupancy": @"all on-table balls including resting endpoints",
+        },
         @"renderPolicy": @"full_screen_transparent_overlay_on_the_game_table; sampled_physics_projected_through_current_ball_visual_layout_then_CCNode_parent_to_surface_bounds_then_UIKit_view_coordinate_conversion; no_floating_self_scaled_map",
         @"renderObserved": @"recent observed trail points only; segments broken by the existing analyzer on gaps and resets",
-        @"renderForecast": @"opt-in forecast output only; 15 second / 10 Hz model unchanged; no probability markers or labels on the table",
+        @"renderForecast": @"single-switch output: pre-shot all-ball paths and ball-coloured stop circles while settled/aiming, then observed trails and live forecast during motion; no probability labels",
+        @"renderMeasuredTrailsAndForecastsControlledBy": @"Engineered Guidelines",
         @"renderLineStyles": @{@"cue0": @"solid", @"solids1to7": @"solid", @"eight8": @"solid", @"stripes9to15": @"dashed"},
         @"renderPalette": @{@"cue0": @"0xf4f4ec", @"solidsAndStripes": @[@"0xf2c94c", @"0x3478e5", @"0xe5484d", @"0x9652d1", @"0xf08b32", @"0x2fa35b", @"0x9a3344"], @"eight8": @"0x121820"},
         @"renderProjectionSource": @"sampled Ball+0x18 visualBall; Ball+0x08 rendered origin; visualBall position +0x298; visualBall parent +0x2e0; parent convertToWindowSpace: gives render-surface bounds points; UIKit live CCGLView_MCPlatform UIView converts surface-to-window then overlay-window-to-view",
         @"renderProjectionRefresh": @"every enabled sample; invalid or degenerate conversion clears all strokes until a later valid sample",
         @"onInvalidSnapshot": @"clear on-table strokes; discard live tracks and forecast; no stale positions",
         @"onInvalidGeometry": @"clear on-table strokes and forecast; do not reuse previous rectangle",
-        @"forecastFreshness": @"refreshed from current sampled state at the configured cadence; cleared at stop, disable, invalid input and reset",
+        @"forecastFreshness": @"pre-shot model refreshed from current aim/power at 10 Hz while settled and aiming; cleared on motion, release, disable, invalid input and reset",
     });
 }
 
@@ -882,9 +1010,12 @@ void EightBallR4SetEnabled(BOOL enabled) {
     if (enabled) {
         R4ResetRuntimeState();
         gR4Enabled = YES;
+        // Engineered Guidelines is one switch: enabling it arms observed
+        // trails, pre-shot rollout, live forecast and endpoint markers together.
+        gR4PredictionEnabled = YES;
         R4Emit(@"r4_enabled_changed", @{
             @"enabled": @YES,
-            @"mode": @"on_table_projection_overlay",
+            @"mode": @"engineered_guidelines",
             @"forecastEnabled": @(gR4PredictionEnabled),
             @"writesGameMemory": @NO,
             @"geometryValid": @NO,
@@ -902,10 +1033,11 @@ void EightBallR4SetEnabled(BOOL enabled) {
         wroteFinal = YES;
     }
     gR4Enabled = NO;
+    gR4PredictionEnabled = NO;
     R4ResetRuntimeState();
     R4Emit(@"r4_enabled_changed", @{
         @"enabled": @NO,
-        @"mode": @"on_table_projection_overlay",
+        @"mode": @"engineered_guidelines",
         @"forecastEnabled": @(gR4PredictionEnabled),
         @"writesGameMemory": @NO,
         @"finalSummaryWritten": @(wroteFinal),
@@ -919,21 +1051,9 @@ BOOL EightBallR4IsEnabled(void) {
 }
 
 void EightBallR4SetPredictionEnabled(BOOL enabled) {
-    if (!gR4Configured) enabled = NO;
-    if (gR4PredictionEnabled == enabled) return;
-    gR4PredictionEnabled = enabled;
-    std::memset(&gR4Forecast, 0, sizeof(gR4Forecast));
-    gR4ForecastCountdown = 0;
-    gR4ForecastWasActive = NO;
-    R4Emit(@"r4_forecast_config_changed", @{
-        @"enabled": @(enabled),
-        @"enabledByDefault": @NO,
-        @"requiresTableMapEnabled": @YES,
-        @"executesShots": @NO,
-        @"writesGameMemory": @NO,
-        @"probabilities": @NO,
-    });
-    R4PublishViewAndPanel(YES);
+    // Compatibility spelling only. There is no independent forecast switch:
+    // every read-only drawing mode is armed and disarmed together.
+    EightBallR4SetEnabled(enabled);
 }
 
 BOOL EightBallR4IsPredictionEnabled(void) {
@@ -944,25 +1064,21 @@ void EightBallR4SetChangeHandler(EightBallR4ChangeHandler handler) {
     gR4ChangeHandler = handler ? [handler copy] : nil;
 }
 
-// The panel status reflects only the R4 analyzer. It does not reuse the
-// experiment's write-related status text.
+// The panel status reports the read-only Engineered Guidelines view. It does
+// not reuse the experiment's write-related status text.
 NSString *EightBallR4StatusLine(void) {
     if (!gR4Enabled) {
-        if (gR4PredictionEnabled) {
-            return @"R4 OFF - forecast armed but idle; enable on-table analysis to run it. No reads or drawing.";
-        }
-        return @"R4 OFF - no table reads or drawing";
+        return @"Engineered Guidelines OFF - no table reads or drawing.";
     }
     const eightball_r4::Analysis &a = gR4Analyzer.analysis();
     if (a.acceptedSnapshots == 0 && a.rejectedSnapshots == 0 && a.sampleNo == 0) {
-        if (gR4PredictionEnabled) return @"R4 WAITING - on-table overlay and experimental forecast enabled; no sample yet";
-        return @"R4 WAITING - on-table overlay enabled; no sample processed yet";
+        return @"Engineered Guidelines WAITING - enabled; no sample yet.";
     }
     if (!a.snapshotValid) {
-        return @"R4 HOLD - invalid snapshot rejected. On-table overlay cleared; live tracks discarded.";
+        return @"Engineered Guidelines HOLD - invalid snapshot rejected. Drawing cleared; live tracks discarded.";
     }
     if (!a.geometryValid) {
-        return [NSString stringWithFormat:@"R4 HOLD - table geometry unavailable. On-table overlay cleared; %d balls sampled.",
+        return [NSString stringWithFormat:@"Engineered Guidelines HOLD - table geometry unavailable. Drawing cleared; %d balls sampled.",
                 a.trackedBallCount];
     }
     NSMutableArray<NSString *> *parts = [NSMutableArray array];
@@ -977,35 +1093,26 @@ NSString *EightBallR4StatusLine(void) {
         if (a.tracks[n].onTable && a.tracks[n].outsideBounds) outside++;
     }
     if (outside > 0) {
-        if (gR4PredictionEnabled) {
-            return [NSString stringWithFormat:@"R4 CHECK - %@; %d outside playing area. Forecast withheld.", body, outside];
-        }
-        return [NSString stringWithFormat:@"R4 CHECK - %@; %d outside playing area.", body, outside];
-    }
-    if (gR4PredictionEnabled) {
-        const eightball_r4::TrajectoryForecast &f = gR4Forecast;
-        if (!f.valid) {
-            return [NSString stringWithFormat:@"R4 LIVE - %@. Forecast unavailable (mask %u).", body, f.problems];
-        }
-        if (!gR4SurfaceProjection.valid) {
-            if (f.inputMovingCount == 0) {
-                return [NSString stringWithFormat:@"R4 LIVE - %@. On-table projection unavailable (mask %u); experimental forecast idle - no rolling ball.",
-                        body, gR4ProjectionProblems];
-            }
-            return [NSString stringWithFormat:@"R4 LIVE - %@. Forecast computed, but on-table projection unavailable (mask %u).",
-                    body, gR4ProjectionProblems];
-        }
-        if (f.inputMovingCount == 0) {
-            return [NSString stringWithFormat:@"R4 LIVE - %@. On-table observed trails shown; experimental forecast idle - no rolling ball.", body];
-        }
-        return [NSString stringWithFormat:@"R4 LIVE - %@. On-table forecast: %d paths, %d pocket candidate(s), %d unresolved.",
-                body, f.pathCount, f.pocketCandidateCount, f.unresolvedCount];
+        return [NSString stringWithFormat:@"Engineered Guidelines HOLD - %@; %d outside playing area. Prediction withheld.", body, outside];
     }
     if (!gR4SurfaceProjection.valid) {
-        return [NSString stringWithFormat:@"R4 LIVE - %@. On-table projection unavailable (mask %u).",
+        return [NSString stringWithFormat:@"Engineered Guidelines HOLD - %@. On-table projection unavailable (mask %u); nothing drawn on the table.",
                 body, gR4ProjectionProblems];
     }
-    return [NSString stringWithFormat:@"R4 LIVE - %@. On-table observed trails drawn; forecast off.", body];
+    if (a.movingBallCount > 0) {
+        const eightball_r4::TrajectoryForecast &f = gR4Forecast;
+        if (!f.valid) {
+            return [NSString stringWithFormat:@"Engineered Guidelines LIVE - %@. Observed trails shown; live forecast unavailable (mask %u).",
+                    body, f.problems];
+        }
+        return [NSString stringWithFormat:@"Engineered Guidelines LIVE - %@. Observed trails and live forecast: %d paths, %d pocket candidate(s), %d unresolved.",
+                body, f.pathCount, f.pocketCandidateCount, f.unresolvedCount];
+    }
+    if (gR4Guidelines.valid) {
+        return [NSString stringWithFormat:@"Engineered Guidelines AIM - %@. Pre-shot prediction: %d paths, %d pocket candidate(s), %d unresolved. Approximate estimates.",
+                body, gR4Guidelines.pathCount, gR4Guidelines.pocketCandidateCount, gR4Guidelines.unresolvedCount];
+    }
+    return [NSString stringWithFormat:@"Engineered Guidelines READY - %@. Pre-shot paths appear while aiming with the cue held at rest; withheld unless the sampled table state is valid and settled.", body];
 }
 
 void EightBallR4ProcessRecord(const ProbeRecord &rec) {
@@ -1071,6 +1178,36 @@ void EightBallR4ProcessRecord(const ProbeRecord &rec) {
         std::memset(&gR4Forecast, 0, sizeof(gR4Forecast));
         gR4ForecastCountdown = 0;
         gR4ForecastWasActive = NO;
+    }
+    // Engineered Guidelines: while the normal-game cue is held at rest, roll
+    // every on-table ball forward from the sampled aim and power. The working
+    // forecast above is intentionally cleared while stationary; this pre-shot
+    // model is cleared on the first sign of motion, release or invalid input.
+    if (gR4PredictionEnabled) {
+        const BOOL inputReady = a.snapshotValid && a.geometryValid &&
+            (a.warnings & eightball_r4::kWarningBallOutsidePlayingArea) == 0;
+        const BOOL aiming = inputReady && std::fabs(rec.game.gameMode - 7.0) < 0.01 &&
+            rec.cue.aimEnabled != 0 && std::fabs(rec.cue.powerMode - 1.0) < 0.01;
+        const BOOL settled = inputReady && a.movingBallCount == 0 &&
+            a.transitionalCount == 0 && a.trackedBallCount > 0;
+        if (!aiming || !settled) {
+            std::memset(&gR4Guidelines, 0, sizeof(gR4Guidelines));
+            gR4GuidelinesCountdown = 0;
+            gR4GuidelinesWasValid = NO;
+        } else if (gR4GuidelinesCountdown <= 0) {
+            eightball_r4::PredictEngineeredGuidelines(a, rec.guideAimAngle, rec.cue.power, &gR4Guidelines);
+            gR4GuidelinesCountdown = kR4ForecastRefreshSamples - 1;
+            if (gR4Guidelines.valid && !gR4GuidelinesWasValid) {
+                R4Emit(@"r4_guidelines_summary", R4SummaryFields(a, gR4Forecast, @"preshot_onset"));
+            }
+            gR4GuidelinesWasValid = gR4Guidelines.valid ? YES : NO;
+        } else {
+            gR4GuidelinesCountdown--;
+        }
+    } else {
+        std::memset(&gR4Guidelines, 0, sizeof(gR4Guidelines));
+        gR4GuidelinesCountdown = 0;
+        gR4GuidelinesWasValid = NO;
     }
     R4RefreshSurfaceProjection(rec);
 

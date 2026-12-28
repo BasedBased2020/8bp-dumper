@@ -1,5 +1,5 @@
-// v8.6: R4 on-table identity-styled trajectories (observed trails plus the
-// default-off experimental forecast), projected onto the real game table.
+// v8.7: Engineered Guidelines, one read-only switch for observed trails,
+// pre-shot predicted paths for every ball and ball-coloured endpoint markers.
 // v8.5 added the R4A read-only table analysis and R4B trajectory forecast
 // beside guarded R3 spin/English, retained v7 automatic aim and R2 power.
 // R4 lives in TableAnalysisOverlay.mm and writes no game memory or executes shots.
@@ -877,7 +877,7 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
     event[@"traceMagic"] = @"8BPTRC04";
     event[@"traceFormatVersion"] = @(kProbeFormatVersion);
     event[@"traceRecordBytes"] = @(sizeof(ProbeRecord));
-    event[@"mode"] = @"automatic_direct_pot_aim_guarded_r2_power_guarded_r3_spin_and_opt_in_read_only_r4_on_table_trajectories_and_experimental_forecast";
+    event[@"mode"] = @"automatic_direct_pot_aim_guarded_r2_power_guarded_r3_spin_and_opt_in_engineered_guidelines_read_only";
     event[@"solverVersion"] = @"ghost_ball_centerline_v1";
     event[@"targetField"] = @"VisualGuide.guideAimAngle";
     event[@"targetFieldOffset"] = @"0x28";
@@ -911,15 +911,15 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
     event[@"defaultAimTestEnabled"] = @NO;
     event[@"defaultDryRun"] = @NO;
     event[@"runtimeFeatures"] = @[@"v7_1_automatic_aim", @"r2_guarded_configurable_power",
-                                  @"r3_guarded_configurable_spin", @"r4_read_only_table_analysis",
-                                  @"r4b_experimental_trajectory_forecast", @"r4c_on_table_projection"];
+                                  @"r3_guarded_configurable_spin", @"engineered_guidelines_read_only"];
     event[@"r4DefaultEnabled"] = @NO;
     event[@"r4WritesGameMemory"] = @NO;
     event[@"r4IndependentOfMaster"] = @YES;
     event[@"r4Prediction"] = @YES;
-    event[@"r4PredictionExperimental"] = @YES;
-    event[@"r4PredictionEnabledByDefault"] = @NO;
-    event[@"r4RenderPolicy"] = @"full_screen_transparent_on_table_overlay_projected_from_current_ball_visual_layout; identity_coloured_solid_cue_solids_eight_and_dashed_stripes; shared_by_observed_trails_and_forecast_paths";
+    event[@"engineeredGuidelinesLabel"] = @"Engineered Guidelines";
+    event[@"engineeredGuidelinesEnabledByDefault"] = @NO;
+    event[@"engineeredGuidelinesSingleSwitch"] = @YES;
+    event[@"r4RenderPolicy"] = @"full_screen_transparent_on_table_overlay_projected_from_current_ball_visual_layout; ball-coloured observed trails, pre-shot all-ball predicted paths and live forecast; filled endpoint circles for cue and solids 1-8, hollow outline circles for stripes 9-15; one read-only switch";
     event[@"powerMode"] = @"r2_guarded_configurable_power_normalized";
     event[@"powerTargetField"] = @"VisualCue.mPower";
     event[@"powerTargetFieldOffset"] = @"0x3f0";
@@ -2702,7 +2702,6 @@ static UIColor *V7Color(uint32_t rgb, CGFloat alpha) {
 @property (nonatomic, strong) UIButton *iconButton;
 @property (nonatomic, strong) UIView *panelView;
 @property (nonatomic, strong) UISwitch *r4Switch;
-@property (nonatomic, strong) UISwitch *r4ForecastSwitch;
 @property (nonatomic, strong) UILabel *r4StatusLabel;
 @property (nonatomic, strong) UISwitch *masterSwitch;
 @property (nonatomic, strong) UISwitch *aimSwitch;
@@ -2908,40 +2907,24 @@ static UIColor *V7Color(uint32_t rgb, CGFloat alpha) {
     [rootStack addArrangedSubview:divider];
     [rootStack addArrangedSubview:controlsScroll];
 
-    UILabel *r4Section = [self labelWithText:@"R4 ON-TABLE TRAJECTORIES - READ ONLY" font:sectionFont color:accent];
+    UILabel *r4Section = [self labelWithText:@"ENGINEERED GUIDELINES - READ ONLY" font:sectionFont color:accent];
     [stack addArrangedSubview:r4Section];
 
     UIStackView *r4Row = [[UIStackView alloc] init];
     r4Row.axis = UILayoutConstraintAxisHorizontal;
     r4Row.alignment = UIStackViewAlignmentCenter;
-    UILabel *r4Label = [self labelWithText:@"On-table observed trails" font:rowFont color:primaryText];
+    UILabel *r4Label = [self labelWithText:@"Engineered Guidelines" font:rowFont color:primaryText];
     [r4Label setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
     UISwitch *r4Toggle = [[UISwitch alloc] init];
     r4Toggle.onTintColor = accent;
     r4Toggle.on = EightBallR4IsEnabled();
-    r4Toggle.accessibilityLabel = @"On-table read-only observed trajectory trails, independent of Master Enable";
-    r4Toggle.accessibilityIdentifier = @"r4.table.toggle";
+    r4Toggle.accessibilityLabel = @"Engineered Guidelines: show observed trails, pre-shot predicted paths for every ball, and ball-coloured endpoint markers. Read-only, independent of Master Enable.";
+    r4Toggle.accessibilityIdentifier = @"engineeredGuidelines.toggle";
     [r4Toggle addTarget:self action:@selector(tableAnalysisChanged:) forControlEvents:UIControlEventValueChanged];
     self.r4Switch = r4Toggle;
     [r4Row addArrangedSubview:r4Label];
     [r4Row addArrangedSubview:r4Toggle];
     [stack addArrangedSubview:r4Row];
-
-    UIStackView *r4ForecastRow = [[UIStackView alloc] init];
-    r4ForecastRow.axis = UILayoutConstraintAxisHorizontal;
-    r4ForecastRow.alignment = UIStackViewAlignmentCenter;
-    UILabel *r4ForecastLabel = [self labelWithText:@"Trajectory forecast (experimental)" font:rowFont color:primaryText];
-    [r4ForecastLabel setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
-    UISwitch *r4ForecastToggle = [[UISwitch alloc] init];
-    r4ForecastToggle.onTintColor = accent;
-    r4ForecastToggle.on = EightBallR4IsPredictionEnabled();
-    r4ForecastToggle.accessibilityLabel = @"Experimental on-table trajectory forecast from sampled table state, requires on-table trajectories, never executes shots";
-    r4ForecastToggle.accessibilityIdentifier = @"r4.forecast.toggle";
-    [r4ForecastToggle addTarget:self action:@selector(trajectoryForecastChanged:) forControlEvents:UIControlEventValueChanged];
-    self.r4ForecastSwitch = r4ForecastToggle;
-    [r4ForecastRow addArrangedSubview:r4ForecastLabel];
-    [r4ForecastRow addArrangedSubview:r4ForecastToggle];
-    [stack addArrangedSubview:r4ForecastRow];
 
     UILabel *r4Status = [self labelWithText:EightBallR4StatusLine() font:smallFont color:secondaryText];
     r4Status.numberOfLines = 0;
@@ -2950,7 +2933,7 @@ static UIColor *V7Color(uint32_t rgb, CGFloat alpha) {
     self.r4StatusLabel = r4Status;
     [stack addArrangedSubview:r4Status];
 
-    UILabel *r4Hint = [self labelWithText:@"Observed trails and forecast paths use each ball's colour. Cue, solids and the eight are connected; stripes are dashed. Forecasts are experimental, not calibrated probabilities. Read-only; forecast requires the first switch and never executes a shot."
+    UILabel *r4Hint = [self labelWithText:@"One switch controls all read-only guidelines. While aiming, every on-table ball gets a predicted path and a ball-coloured endpoint: filled circles for the cue and solids 1-8, hollow outline circles for stripes 9-15. During play, observed trails and live predicted paths replace the pre-shot view. Paths are approximate deterministic estimates from sampled aim, power and ball state, not guarantees or calibrated probabilities. Never executes a shot."
                                       font:smallFont
                                      color:secondaryText];
     r4Hint.numberOfLines = 0;
@@ -3250,7 +3233,6 @@ static UIColor *V7Color(uint32_t rgb, CGFloat alpha) {
     self.spinSwitch.on = experiment.spinPhase != EightBallSpinPhaseIdle || experiment.spinTestEnabled;
     self.dryRunSwitch.on = experiment.dryRun;
     self.r4Switch.on = EightBallR4IsEnabled();
-    self.r4ForecastSwitch.on = EightBallR4IsPredictionEnabled();
     self.r4StatusLabel.text = EightBallR4StatusLine();
     self.powerValueLabel.text = [NSString stringWithFormat:@"%d%%", experiment.powerTargetPercent];
     self.powerValueLabel.accessibilityValue = [NSString stringWithFormat:@"%d percent power", experiment.powerTargetPercent];
@@ -3301,11 +3283,6 @@ static UIColor *V7Color(uint32_t rgb, CGFloat alpha) {
 
 - (void)tableAnalysisChanged:(UISwitch *)sender {
     EightBallR4SetEnabled(sender.isOn);
-    [self refreshUI];
-}
-
-- (void)trajectoryForecastChanged:(UISwitch *)sender {
-    EightBallR4SetPredictionEnabled(sender.isOn);
     [self refreshUI];
 }
 

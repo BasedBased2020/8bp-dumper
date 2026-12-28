@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build the v8.6.3 probe: R4F captured visible-ball calibration of Cocos/UIKit frame coordinates, opt-in on-table identity trajectories plus default-off experimental forecast beside R3 spin/English, R2 power and retained v7 aim.
+# Build v8.7.0 Engineered Guidelines: one opt-in read-only switch for observed trails, pre-shot all-ball predicted paths and ball-coloured endpoint markers (filled solids 1-8/cue, outline-only stripes 9-15), beside R3 spin/English, R2 power and retained v7 aim. R4F visible-ball projection calibration and all game-write protections are unchanged.
 # Needs macOS + Xcode command-line tools. No Theos required.
 set -euo pipefail
 cd "$(dirname "$0")"
