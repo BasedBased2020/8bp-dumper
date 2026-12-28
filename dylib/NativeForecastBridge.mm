@@ -114,22 +114,19 @@ static void CopyPoints(unsigned char *dst, size_t bytes, const double (*points)[
 }
 
 static void PrepareVectors() {
-    static const int kCounts[9] = {
-        7, 7, 9, 9, 6, 6,
-        (int)(sizeof(table_data::ballRunnerShape) / sizeof(table_data::ballRunnerShape[0])),
-        (int)(sizeof(table_data::ballRunnerLeft) / sizeof(table_data::ballRunnerLeft[0])),
-        (int)(sizeof(table_data::ballRunnerRight) / sizeof(table_data::ballRunnerRight[0])),
-    };
+    // The supplied narrow initializer leaves the three runner profiles empty;
+    // only the measured pocket profiles have points. An empty vector still
+    // has valid distinct begin/end/capacity storage for native reads.
+    static const int kCounts[9] = {7, 7, 9, 9, 6, 6, 0, 0, 0};
     const double (*profiles[9])[2] = {
         table_data::corner, table_data::tight_corner,
         table_data::side, table_data::tight_side,
         table_data::pockets, table_data::pocketAimPoints,
-        table_data::ballRunnerShape, table_data::ballRunnerLeft,
-        table_data::ballRunnerRight,
+        nullptr, nullptr, nullptr,
     };
     unsigned char *props = Raw(gPropsObject);
     for (int i = 0; i < 9; i++) {
-        CopyPoints(gPropsBacking[i], 0x100, profiles[i], kCounts[i]);
+        if (kCounts[i] > 0) CopyPoints(gPropsBacking[i], 0x100, profiles[i], kCounts[i]);
         WriteU64(props, 0x08 + (size_t)i * 0x18, (uintptr_t)gPropsBacking[i]);
         WriteU64(props, 0x10 + (size_t)i * 0x18, (uintptr_t)(gPropsBacking[i] + kCounts[i] * 16));
         WriteU64(props, 0x18 + (size_t)i * 0x18, (uintptr_t)(gPropsBacking[i] + 0x100));
