@@ -1,5 +1,6 @@
 // R4 table analysis: read-only classification and short-lived motion tracks.
-// No game addresses, I/O, UIKit, allocation, or predictions live in this file.
+// No game addresses, I/O, UIKit or allocation live in this file. Prediction is
+// a separate pure consumer in TrajectoryPrediction.h.
 // Inputs are the sampled ball values already present in ProbeRecord. The table
 // rectangle and pocket vectors come from the same 56.36.1 live properties used
 // by the v7 geometry reader.
@@ -84,6 +85,7 @@ enum SnapshotProblemBits {
     kProblemVelocity = 1u << 6,
     kProblemRadius = 1u << 7,
     kProblemClock = 1u << 8,
+    kProblemSpin = 1u << 9,
 };
 
 enum WarningBits {
@@ -104,6 +106,11 @@ struct BallSample {
     Vec2 position;
     Vec2 velocity;
     double radius;
+    // Sampled angular velocity in the probe's coordinate convention. The
+    // rolling-surface vector used by the predictor is derived from X/Y spin.
+    double spinX;
+    double spinY;
+    double spinZ;
 };
 
 struct Snapshot {
@@ -166,6 +173,9 @@ struct Track {
     double vy;
     double radius;
     double speed;
+    // Radius * ( -spinY, spinX ). On a freely rolling ball this equals velocity;
+    // its difference from velocity is the contact slip used by the forecast.
+    Vec2 surfaceVelocity;
     int trailCount;
     Vec2 trail[kTrailCapacity];
     bool hasPreviousStable;
@@ -263,6 +273,8 @@ public:
                 track.moving = false;
                 track.outsideBounds = false;
                 track.speed = 0.0;
+                track.surfaceVelocity.x = 0.0;
+                track.surfaceVelocity.y = 0.0;
                 track.trailCount = 0;
                 track.hasPreviousStable = false;
                 track.previousWasMoving = false;
@@ -303,6 +315,8 @@ public:
             track.moving = false;
             track.outsideBounds = false;
             track.speed = 0.0;
+            track.surfaceVelocity.x = 0.0;
+            track.surfaceVelocity.y = 0.0;
             track.trailCount = 0;
             track.hasPreviousStable = false;
             track.previousWasMoving = false;
@@ -325,6 +339,8 @@ public:
                 track.speed = 0.0;
                 track.vx = 0.0;
                 track.vy = 0.0;
+                track.surfaceVelocity.x = 0.0;
+                track.surfaceVelocity.y = 0.0;
                 track.trailCount = 0;
                 track.hasPreviousStable = false;
                 track.previousWasMoving = false;
@@ -387,6 +403,8 @@ public:
             track.vy = ball.velocity.y;
             track.radius = ball.radius;
             track.speed = speed;
+            track.surfaceVelocity.x = -ball.radius * ball.spinY;
+            track.surfaceVelocity.y = ball.radius * ball.spinX;
             track.moving = isMoving;
             track.hasPreviousStable = true;
             track.previousWasMoving = isMoving;
@@ -445,6 +463,9 @@ private:
             if (!IsFinitePoint(ball.velocity)) problems |= kProblemVelocity;
             if (!IsFinite(ball.radius) || ball.radius < kMinRadius || ball.radius > kMaxRadius) {
                 problems |= kProblemRadius;
+            }
+            if (!IsFinite(ball.spinX) || !IsFinite(ball.spinY) || !IsFinite(ball.spinZ)) {
+                problems |= kProblemSpin;
             }
         }
         return problems;

@@ -541,7 +541,7 @@ static void WriteSessionInfo(void) {
         @"startedUTC": started ?: @"",
         @"tracePrefix": [@"8bp_trace_" stringByAppendingString:gSessionStamp ?: @""],
         @"eventLog": EightBallV7EventFileName(),
-        @"controlMode": @"automatic_direct_pot_aim_guarded_r2_power_guarded_r3_spin_and_opt_in_read_only_r4_table_map",
+        @"controlMode": @"automatic_direct_pot_aim_guarded_r2_power_guarded_r3_spin_and_opt_in_read_only_r4_table_map_and_experimental_trajectory_forecast",
         @"writeTarget": @"VisualGuide.guideAimAngle (guideAddress+0x28) for v7 aim; VisualCue.mPower (cueAddress+0x3f0) through the original setPower method for R2; R3 interposes the original VisualEnglishControl updateEnglish:/setEnglish: arguments for the trial control and makes no direct memory stores. Aim, power and spin cannot be armed together.",
         @"powerGuard": @"After one guarded target store, original -[VisualCue setPower:] calls for the exact trial cue are redirected to the selected target until launch or timeout.",
         @"spinGuard": @"R3 lazily interposes the original VisualEnglishControl updateEnglish:/setEnglish: methods for the exact trial control and redirects their value argument to the selected in-disk vector until launch, cancel, master-off or inactivity timeout.",

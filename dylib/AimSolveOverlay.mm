@@ -1,6 +1,7 @@
-// v8.4: R4A opt-in read-only table map beside guarded R3 spin/English,
+// v8.5: R4A opt-in read-only table map plus default-off experimental R4B
+// trajectory forecast beside guarded R3 spin/English,
 // retained v7 automatic aim and R2 configurable power for 8BP 56.36.1.
-// R4 lives in TableAnalysisOverlay.mm and writes no game memory.
+// R4 lives in TableAnalysisOverlay.mm and writes no game memory or executes shots.
 //
 // v8.3: guarded R3 spin/English beside retained v7 automatic aim and R2
 // configurable power for 8BP 56.36.1. This is the only translation unit
@@ -875,7 +876,7 @@ static BOOL V7BallsFromRecord(const ProbeRecord &rec,
     event[@"traceMagic"] = @"8BPTRC04";
     event[@"traceFormatVersion"] = @(kProbeFormatVersion);
     event[@"traceRecordBytes"] = @(sizeof(ProbeRecord));
-    event[@"mode"] = @"automatic_direct_pot_aim_guarded_r2_power_guarded_r3_spin_and_opt_in_read_only_r4_table_map";
+    event[@"mode"] = @"automatic_direct_pot_aim_guarded_r2_power_guarded_r3_spin_and_opt_in_read_only_r4_table_map_and_experimental_trajectory_forecast";
     event[@"solverVersion"] = @"ghost_ball_centerline_v1";
     event[@"targetField"] = @"VisualGuide.guideAimAngle";
     event[@"targetFieldOffset"] = @"0x28";
@@ -2697,6 +2698,7 @@ static UIColor *V7Color(uint32_t rgb, CGFloat alpha) {
 @property (nonatomic, strong) UIButton *iconButton;
 @property (nonatomic, strong) UIView *panelView;
 @property (nonatomic, strong) UISwitch *r4Switch;
+@property (nonatomic, strong) UISwitch *r4ForecastSwitch;
 @property (nonatomic, strong) UILabel *r4StatusLabel;
 @property (nonatomic, strong) UISwitch *masterSwitch;
 @property (nonatomic, strong) UISwitch *aimSwitch;
@@ -2901,7 +2903,7 @@ static UIColor *V7Color(uint32_t rgb, CGFloat alpha) {
     [rootStack addArrangedSubview:divider];
     [rootStack addArrangedSubview:controlsScroll];
 
-    UILabel *r4Section = [self labelWithText:@"R4 TABLE ANALYSIS - READ ONLY" font:sectionFont color:accent];
+    UILabel *r4Section = [self labelWithText:@"R4 TABLE MAP + FORECAST - READ ONLY" font:sectionFont color:accent];
     [stack addArrangedSubview:r4Section];
 
     UIStackView *r4Row = [[UIStackView alloc] init];
@@ -2920,6 +2922,22 @@ static UIColor *V7Color(uint32_t rgb, CGFloat alpha) {
     [r4Row addArrangedSubview:r4Toggle];
     [stack addArrangedSubview:r4Row];
 
+    UIStackView *r4ForecastRow = [[UIStackView alloc] init];
+    r4ForecastRow.axis = UILayoutConstraintAxisHorizontal;
+    r4ForecastRow.alignment = UIStackViewAlignmentCenter;
+    UILabel *r4ForecastLabel = [self labelWithText:@"Trajectory forecast (experimental)" font:rowFont color:primaryText];
+    [r4ForecastLabel setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
+    UISwitch *r4ForecastToggle = [[UISwitch alloc] init];
+    r4ForecastToggle.onTintColor = accent;
+    r4ForecastToggle.on = EightBallR4IsPredictionEnabled();
+    r4ForecastToggle.accessibilityLabel = @"Experimental trajectory forecast from sampled table state, requires live table map, never executes shots";
+    r4ForecastToggle.accessibilityIdentifier = @"r4.forecast.toggle";
+    [r4ForecastToggle addTarget:self action:@selector(trajectoryForecastChanged:) forControlEvents:UIControlEventValueChanged];
+    self.r4ForecastSwitch = r4ForecastToggle;
+    [r4ForecastRow addArrangedSubview:r4ForecastLabel];
+    [r4ForecastRow addArrangedSubview:r4ForecastToggle];
+    [stack addArrangedSubview:r4ForecastRow];
+
     UILabel *r4Status = [self labelWithText:EightBallR4StatusLine() font:smallFont color:secondaryText];
     r4Status.numberOfLines = 0;
     r4Status.lineBreakMode = NSLineBreakByWordWrapping;
@@ -2927,7 +2945,7 @@ static UIColor *V7Color(uint32_t rgb, CGFloat alpha) {
     self.r4StatusLabel = r4Status;
     [stack addArrangedSubview:r4Status];
 
-    UILabel *r4Hint = [self labelWithText:@"Observed positions and recent trails only. Independent of Master; never predicts or writes."
+    UILabel *r4Hint = [self labelWithText:@"Solid trails are observed. Dashed bright paths are experimental forecasts, not calibrated probabilities. Map is read-only; forecast requires the map and never executes a shot."
                                       font:smallFont
                                      color:secondaryText];
     r4Hint.numberOfLines = 0;
@@ -3227,6 +3245,7 @@ static UIColor *V7Color(uint32_t rgb, CGFloat alpha) {
     self.spinSwitch.on = experiment.spinPhase != EightBallSpinPhaseIdle || experiment.spinTestEnabled;
     self.dryRunSwitch.on = experiment.dryRun;
     self.r4Switch.on = EightBallR4IsEnabled();
+    self.r4ForecastSwitch.on = EightBallR4IsPredictionEnabled();
     self.r4StatusLabel.text = EightBallR4StatusLine();
     self.powerValueLabel.text = [NSString stringWithFormat:@"%d%%", experiment.powerTargetPercent];
     self.powerValueLabel.accessibilityValue = [NSString stringWithFormat:@"%d percent power", experiment.powerTargetPercent];
@@ -3277,6 +3296,11 @@ static UIColor *V7Color(uint32_t rgb, CGFloat alpha) {
 
 - (void)tableAnalysisChanged:(UISwitch *)sender {
     EightBallR4SetEnabled(sender.isOn);
+    [self refreshUI];
+}
+
+- (void)trajectoryForecastChanged:(UISwitch *)sender {
+    EightBallR4SetPredictionEnabled(sender.isOn);
     [self refreshUI];
 }
 

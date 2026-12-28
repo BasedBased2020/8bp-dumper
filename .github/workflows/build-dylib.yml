@@ -1,4 +1,4 @@
-name: Build 8BP dynamic probe v8.4 R4 read-only table map
+name: Build 8BP dynamic probe v8.5 R4B experimental trajectory forecast
 
 on:
   workflow_dispatch:
@@ -39,13 +39,19 @@ jobs:
             -I dylib dylib/tests/table_analysis_test.cpp -o /tmp/8bp-v8-host-test/table_analysis_test
           /tmp/8bp-v8-host-test/table_analysis_test
 
-      - name: Compile arm64 iOS dylib (v8.4 R4A map, R3 spin, R2 power, v7 aim)
+      - name: Host-test R4B experimental trajectory forecast
+        run: |
+          xcrun --sdk macosx clang++ -std=c++11 -O2 -Wall -Wextra -Werror \
+            -I dylib dylib/tests/trajectory_prediction_test.cpp -o /tmp/8bp-v8-host-test/trajectory_prediction_test
+          /tmp/8bp-v8-host-test/trajectory_prediction_test
+
+      - name: Compile arm64 iOS dylib (v8.5 R4B forecast, R4A map, R3 spin, R2 power, v7 aim)
         run: bash dylib/build_macos.sh
 
       - name: Upload dylib
         uses: actions/upload-artifact@v4
         with:
-          name: EightBallDynamicProbeV8_4_R4
+          name: EightBallDynamicProbeV8_5_R4B
           path: |
             dylib/EightBallOffsetDump.dylib
             dylib/libloader

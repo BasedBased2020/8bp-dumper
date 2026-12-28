@@ -284,6 +284,23 @@ static void TestInvalidSnapshotRejection() {
     {
         Analyzer a;
         a.SetGeometry(g);
+        Snapshot s = Base();
+        s.balls[1].spinY = std::numeric_limits<double>::infinity();
+        CHECK(!a.Ingest(s));
+        CHECK((a.analysis().snapshotProblems & kProblemSpin) != 0);
+        s = Base();
+        s.balls[1].spinX = -std::numeric_limits<double>::quiet_NaN();
+        CHECK(!a.Ingest(s));
+        CHECK((a.analysis().snapshotProblems & kProblemSpin) != 0);
+        s = Base();
+        s.balls[1].spinZ = std::numeric_limits<double>::infinity();
+        CHECK(!a.Ingest(s));
+        CHECK((a.analysis().snapshotProblems & kProblemSpin) != 0);
+        CHECK(a.analysis().rejectedSnapshots == 3 && a.analysis().acceptedSnapshots == 0);
+    }
+    {
+        Analyzer a;
+        a.SetGeometry(g);
         CHECK(a.Ingest(Base(1, 0)));
         CHECK(a.analysis().snapshotValid);
         CHECK(a.analysis().monotonicNs == 0);
@@ -584,6 +601,68 @@ static void TestRawTraceBoundaryPolicy() {
     CHECK(analyzer.analysis().tracks[9].trailCount == 0);
 }
 
+static void TestSpinSurfaceVelocityAndClearing() {
+    Analyzer analyzer;
+    analyzer.SetGeometry(GoodGeometry());
+    Snapshot s = Base(1);
+    s.balls[0].radius = 3.8;
+    s.balls[0].spinX = 2.0;
+    s.balls[0].spinY = -3.0;
+    s.balls[0].spinZ = 7.25;
+    CHECK(analyzer.Ingest(s));
+    Track t = analyzer.analysis().tracks[0];
+    CHECK(t.onTable);
+    CHECK(std::fabs(t.surfaceVelocity.x - 11.4) < 1e-12);
+    CHECK(std::fabs(t.surfaceVelocity.y - 7.6) < 1e-12);
+    CHECK(t.speed == 0.0 && !t.moving);
+
+    // A malformed spin vector rejects the whole snapshot and clears the
+    // derived vector even though the last position/radius remain diagnostic.
+    s = Base(2);
+    s.balls[0].spinX = std::numeric_limits<double>::quiet_NaN();
+    CHECK(!analyzer.Ingest(s));
+    t = analyzer.analysis().tracks[0];
+    CHECK(t.surfaceVelocity.x == 0.0 && t.surfaceVelocity.y == 0.0);
+    CHECK(!t.onTable && !t.observed);
+
+    s = Base(3);
+    s.balls[0].radius = 3.8;
+    s.balls[0].spinX = 2.0;
+    s.balls[0].spinY = -3.0;
+    CHECK(analyzer.Ingest(s));
+    CHECK(std::fabs(analyzer.analysis().tracks[0].surfaceVelocity.x - 11.4) < 1e-12);
+    s = Base(4);
+    s.balls[0].state = 2;
+    s.balls[0].spinX = 200.0;
+    CHECK(analyzer.Ingest(s));
+    t = analyzer.analysis().tracks[0];
+    CHECK(t.presence == kTransitional && !t.onTable);
+    CHECK(t.surfaceVelocity.x == 0.0 && t.surfaceVelocity.y == 0.0);
+
+    s = Base(5);
+    s.balls[0].radius = 3.8;
+    s.balls[0].spinX = 2.0;
+    s.balls[0].spinY = -3.0;
+    CHECK(analyzer.Ingest(s));
+    CHECK(analyzer.analysis().tracks[0].surfaceVelocity.y == 7.6);
+    s = Base(6);
+    s.sampledCount = 15; // Number 0 is missing from this accepted snapshot.
+    s.balls[0] = s.balls[15];
+    CHECK(analyzer.Ingest(s));
+    t = analyzer.analysis().tracks[0];
+    CHECK(!t.onTable && t.presence == kAbsent);
+    CHECK(t.surfaceVelocity.x == 0.0 && t.surfaceVelocity.y == 0.0);
+
+    s = Base(7);
+    s.balls[0].radius = 3.8;
+    s.balls[0].spinX = 2.0;
+    s.balls[0].spinY = -3.0;
+    CHECK(analyzer.Ingest(s));
+    analyzer.Reset();
+    t = analyzer.analysis().tracks[0];
+    CHECK(!t.onTable && t.surfaceVelocity.x == 0.0 && t.surfaceVelocity.y == 0.0);
+}
+
 int main() {
     TestIdentityAndDefaults();
     TestGeometryGate();
@@ -597,6 +676,7 @@ int main() {
     TestPresenceTransitionsAndMissingBalls();
     TestCopyResetAndCounters();
     TestRawTraceBoundaryPolicy();
+    TestSpinSurfaceVelocityAndClearing();
     if (gFailures != 0) {
         std::printf("table_analysis_test: %d checks, %d failures\n", gChecks, gFailures);
         return 1;

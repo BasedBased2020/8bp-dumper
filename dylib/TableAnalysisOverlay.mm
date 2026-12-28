@@ -1,13 +1,15 @@
-// R4A: opt-in, read-only table analysis and a top-down map in the existing
-// overlay. This translation unit never stores to game memory. It reads the
-// same sampled ball values and live table properties as the v7 controller,
-// then hands plain values to the pure analyzer in TableAnalysis.h.
+// R4A/R4B: opt-in, read-only table analysis, top-down observed map and an
+// experimental trajectory forecast. This translation unit never stores to game
+// memory. It reads the same sampled ball values and live table properties as
+// the v7 controller, then hands plain values to the pure headers in
+// TableAnalysis.h and TrajectoryPrediction.h.
 
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 
 #include "TableAnalysis.h"
+#include "TrajectoryPrediction.h"
 #include "ProbeLayout.h"
 #include "ProbeIdentity.h"
 #include "TableAnalysisOverlay.h"
@@ -22,6 +24,9 @@ void EightBallV7WriteAuxEvent(NSString *eventName, NSDictionary *fields);
 static const int kR4GeometryRefreshSamples = 30;
 static const int kR4SummaryIntervalSamples = 120;
 static const int kR4UiNotifyIntervalSamples = 15;
+// A forecast costs several thousand fixed steps. Refresh it at 10 Hz rather
+// than on every 60 Hz sample; every forecast still starts from the current map.
+static const int kR4ForecastRefreshSamples = 6;
 
 // Duplicated from the proven v7 geometry reader on purpose: R3's writer module
 // stays untouched, and both readers use only the 56.36.1 offsets below.
@@ -44,6 +49,10 @@ static const R4PropertiesLayout kR4PropertiesLayouts[] = {
 static eightball_r4::Analyzer gR4Analyzer;
 static BOOL gR4Configured = NO;
 static BOOL gR4Enabled = NO;
+static BOOL gR4PredictionEnabled = NO;
+static int gR4ForecastCountdown = 0;
+static BOOL gR4ForecastWasActive = NO;
+static eightball_r4::TrajectoryForecast gR4Forecast = {};
 static int gR4GeometryCountdown = 0;
 static int gR4SummaryCounter = 0;
 static int gR4UiCounter = 0;
@@ -101,7 +110,9 @@ static NSDictionary *R4GeometryFields(const eightball_r4::TableGeometry &g) {
     };
 }
 
-static NSMutableDictionary *R4SummaryFields(const eightball_r4::Analysis &a, NSString *kind) {
+static NSMutableDictionary *R4SummaryFields(const eightball_r4::Analysis &a,
+                                            const eightball_r4::TrajectoryForecast &f,
+                                            NSString *kind) {
     NSMutableArray *balls = [NSMutableArray arrayWithCapacity:16];
     for (int n = 0; n < eightball_r4::kMaxBalls; n++) {
         const eightball_r4::Track &t = a.tracks[n];
@@ -119,6 +130,24 @@ static NSMutableDictionary *R4SummaryFields(const eightball_r4::Analysis &a, NSS
             @"trailPoints": @(t.trailCount),
             @"outsideBounds": @(t.outsideBounds),
             @"teleportResets": @(t.teleportResets),
+        }];
+    }
+    NSMutableArray *forecastPaths = [NSMutableArray arrayWithCapacity:16];
+    for (int n = 0; n < eightball_r4::kMaxBalls; n++) {
+        const eightball_r4::ForecastTrajectory &p = f.paths[n];
+        if (!p.hasPath) continue;
+        [forecastPaths addObject:@{
+            @"number": @(p.number),
+            @"outcome": [NSString stringWithUTF8String:eightball_r4::ForecastOutcomeName(p.outcome)],
+            @"scope": @(p.scope),
+            @"pocketIndex": @(p.pocketIndex),
+            @"ballContacts": @(p.ballContacts),
+            @"railContacts": @(p.railContacts),
+            @"predictedSeconds": @(p.predictedSeconds),
+            @"endX": @(p.end.x),
+            @"endY": @(p.end.y),
+            @"pointCount": @(p.pointCount),
+            @"pointsTruncated": @(p.pointsTruncated),
         }];
     }
     return [@{
@@ -141,6 +170,21 @@ static NSMutableDictionary *R4SummaryFields(const eightball_r4::Analysis &a, NSS
         @"absentCount": @(a.absentCount),
         @"movingBallCount": @(a.movingBallCount),
         @"balls": balls,
+        @"forecastEnabled": @(gR4PredictionEnabled),
+        @"forecastValid": @(f.valid),
+        @"forecastCompleted": @(f.completed),
+        @"forecastTimedOut": @(f.timedOut),
+        @"forecastProblems": @(f.problems),
+        @"forecastSampleNo": @(f.sampleNo),
+        @"forecastInputMovingCount": @(f.inputMovingCount),
+        @"forecastPathCount": @(f.pathCount),
+        @"forecastCompletedPathCount": @(f.completedPathCount),
+        @"forecastPocketCandidateCount": @(f.pocketCandidateCount),
+        @"forecastUnresolvedCount": @(f.unresolvedCount),
+        @"forecastSimulatedSeconds": @(f.simulatedSeconds),
+        @"forecastSteps": @(f.steps),
+        @"forecastPaths": forecastPaths,
+        @"forecastQualitativeScope": @"descriptive model complexity only; no calibrated probability",
     } mutableCopy];
 }
 
@@ -164,6 +208,10 @@ static void R4LogStatus(const eightball_r4::Analysis &a) {
         @"movingBallCount": @(a.movingBallCount),
         @"rejectedSnapshots": @(a.rejectedSnapshots),
         @"acceptedSnapshots": @(a.acceptedSnapshots),
+        @"forecastEnabled": @(gR4PredictionEnabled),
+        @"forecastValid": @(gR4Forecast.valid),
+        @"forecastPathCount": @(gR4Forecast.pathCount),
+        @"forecastPocketCandidateCount": @(gR4Forecast.pocketCandidateCount),
     });
 }
 
@@ -325,6 +373,17 @@ static UIColor *R4NumberColor(int number) {
     return R4Color(0x10202a, 1.0);
 }
 
+// Brighter identity palette reserved for dashed forecasts so they stay
+// distinguishable from the solid observed trails and the dark 8 ball.
+static UIColor *R4ForecastColor(int number) {
+    static const uint32_t colors[16] = {
+        0xffffff, 0xffd54f, 0x6ca8ff, 0xff6b70, 0xcf8cff, 0xffa040, 0x50e08a, 0xff7ca0,
+        0xe2e8ec, 0xffd54f, 0x6ca8ff, 0xff6b70, 0xcf8cff, 0xffa040, 0x50e08a, 0xff7ca0,
+    };
+    if (number < 0 || number >= 16) return R4Color(0xb8c4cc, 1.0);
+    return R4Color(colors[number], 1.0);
+}
+
 static UIColor *R4SpeedColor(double speed) {
     if (speed < 50.0) return R4Color(0x39d6cb, 1.0);
     if (speed < 250.0) return R4Color(0xffd166, 1.0);
@@ -333,10 +392,15 @@ static UIColor *R4SpeedColor(double speed) {
 
 @interface EightBallR4MapView : UIView {
     eightball_r4::Analysis _analysis;
+    eightball_r4::TrajectoryForecast _forecast;
     BOOL _enabled;
     BOOL _hasAnalysis;
+    BOOL _forecastEnabled;
 }
-- (void)updateWithAnalysis:(const eightball_r4::Analysis *)analysis enabled:(BOOL)enabled;
+- (void)updateWithAnalysis:(const eightball_r4::Analysis *)analysis
+                  forecast:(const eightball_r4::TrajectoryForecast *)forecast
+           forecastEnabled:(BOOL)forecastEnabled
+                   enabled:(BOOL)enabled;
 @end
 
 @implementation EightBallR4MapView
@@ -354,15 +418,25 @@ static UIColor *R4SpeedColor(double speed) {
         self.accessibilityValue = @"Off";
         _enabled = NO;
         _hasAnalysis = NO;
+        _forecastEnabled = NO;
         std::memset(&_analysis, 0, sizeof(_analysis));
+        std::memset(&_forecast, 0, sizeof(_forecast));
     }
     return self;
 }
 
-- (void)updateWithAnalysis:(const eightball_r4::Analysis *)analysis enabled:(BOOL)enabled {
+- (void)updateWithAnalysis:(const eightball_r4::Analysis *)analysis
+                  forecast:(const eightball_r4::TrajectoryForecast *)forecast
+           forecastEnabled:(BOOL)forecastEnabled
+                   enabled:(BOOL)enabled {
     std::memcpy(&_analysis, analysis, sizeof(_analysis));
+    std::memcpy(&_forecast, forecast, sizeof(_forecast));
     _hasAnalysis = YES;
     _enabled = enabled;
+    _forecastEnabled = forecastEnabled;
+    self.accessibilityLabel = forecastEnabled
+        ? @"R4 read-only table map with experimental trajectory forecast"
+        : @"R4 read-only table analysis map";
     self.hidden = !enabled;
     self.accessibilityValue = EightBallR4StatusLine();
     [self setNeedsDisplay];
@@ -440,7 +514,9 @@ static UIColor *R4SpeedColor(double speed) {
     card.lineWidth = 1.0;
     [card stroke];
 
-    [@"R4 TABLE / READ ONLY" drawAtPoint:CGPointMake(11.0, 7.0) withAttributes:@{
+    NSString *mapTitle = (_forecastEnabled && _forecast.valid)
+        ? @"R4 FORECAST / EXPERIMENTAL" : @"R4 TABLE / READ ONLY";
+    [mapTitle drawAtPoint:CGPointMake(11.0, 7.0) withAttributes:@{
         NSFontAttributeName: [UIFont systemFontOfSize:9.5 weight:UIFontWeightHeavy],
         NSForegroundColorAttributeName: R4Color(accentRGB, 1.0),
     }];
@@ -511,6 +587,46 @@ static UIColor *R4SpeedColor(double speed) {
         const BOOL rolling = t.moving;
         [(rolling ? R4SpeedColor(t.speed) : R4BallColor(n)) setStroke];
         [trail stroke];
+    }
+
+    // R4B forecast overlay. These are model outputs from the sampled state, not
+    // observed history and never a command to the game. Dashed identity-coloured
+    // lines end in a small ring; an amber outer ring marks a pocket candidate.
+    if (_forecastEnabled && _forecast.valid) {
+        CGFloat dash[] = {3.0, 2.4};
+        for (int n = 0; n < eightball_r4::kMaxBalls; n++) {
+            const eightball_r4::ForecastTrajectory &p = _forecast.paths[n];
+            if (!p.hasPath || p.pointCount == 0) continue;
+            UIColor *color = R4ForecastColor(n);
+            if (p.pointCount >= 2) {
+                UIBezierPath *line = [UIBezierPath bezierPath];
+                for (int i = 0; i < p.pointCount; i++) {
+                    const CGPoint point = CGPointMake(R4MAPX(p.points[i].x), R4MAPY(p.points[i].y));
+                    if (i == 0) [line moveToPoint:point]; else [line addLineToPoint:point];
+                }
+                [line setLineDash:dash count:2 phase:0.0];
+                line.lineWidth = 1.35;
+                line.lineCapStyle = kCGLineCapRound;
+                line.lineJoinStyle = kCGLineJoinRound;
+                [color setStroke];
+                [line stroke];
+            }
+            const CGFloat ex = R4MAPX(p.end.x);
+            const CGFloat ey = R4MAPY(p.end.y);
+            const BOOL pocket = p.outcome == eightball_r4::kForecastPocketCandidate;
+            if (pocket) {
+                UIBezierPath *halo = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(ex - 3.4, ey - 3.4, 6.8, 6.8)];
+                halo.lineWidth = 1.3;
+                [R4Color(0xf5b94f, 0.98) setStroke];
+                [halo stroke];
+            }
+            const CGFloat marker = pocket ? 1.55 : 2.1;
+            UIBezierPath *terminal = [UIBezierPath bezierPathWithOvalInRect:
+                CGRectMake(ex - marker, ey - marker, marker * 2.0, marker * 2.0)];
+            terminal.lineWidth = 1.25;
+            [color setStroke];
+            [terminal stroke];
+        }
     }
 
     // Stable sampled balls, identified only from their number.
@@ -593,6 +709,9 @@ UIView *EightBallR4CreateView(void) {
 
 static void R4ResetRuntimeState(void) {
     gR4Analyzer.Reset();
+    std::memset(&gR4Forecast, 0, sizeof(gR4Forecast));
+    gR4ForecastCountdown = 0;
+    gR4ForecastWasActive = NO;
     gR4GeometryCountdown = 0;
     gR4SummaryCounter = 0;
     gR4UiCounter = 0;
@@ -608,7 +727,8 @@ static void R4PublishViewAndPanel(BOOL notifyPanel) {
     if (gR4MapView) {
         eightball_r4::Analysis copy;
         gR4Analyzer.CopyAnalysis(&copy);
-        [gR4MapView updateWithAnalysis:&copy enabled:gR4Enabled];
+        [gR4MapView updateWithAnalysis:&copy forecast:&gR4Forecast
+                     forecastEnabled:(gR4Enabled && gR4PredictionEnabled) enabled:gR4Enabled];
     }
     if (notifyPanel && gR4ChangeHandler) gR4ChangeHandler();
 }
@@ -618,17 +738,22 @@ void EightBallR4Configure(NSString *directory, NSString *stamp, uint64_t session
     (void)stamp;
     (void)sessionId;
     gR4Enabled = NO;
+    gR4PredictionEnabled = NO;
     gR4Configured = YES;
     R4ResetRuntimeState();
     if (gR4MapView) {
         eightball_r4::Analysis copy;
         gR4Analyzer.CopyAnalysis(&copy);
-        [gR4MapView updateWithAnalysis:&copy enabled:NO];
+        [gR4MapView updateWithAnalysis:&copy forecast:&gR4Forecast forecastEnabled:NO enabled:NO];
     }
     R4Emit(@"r4_session_configured", @{
-        @"feature": @"r4a_read_only_table_analysis",
-        @"mode": @"read_only_top_down_table_map",
+        @"feature": @"r4a_read_only_table_analysis_with_r4b_experimental_trajectory_forecast",
+        @"mode": @"read_only_top_down_table_map_plus_opt_in_deterministic_trajectory_forecast",
         @"enabledByDefault": @NO,
+        @"predictionEnabledByDefault": @NO,
+        @"predictionControlIndependent": @YES,
+        @"predictionRequiresTableMapEnabled": @YES,
+        @"predictionRefreshEveryEnabledSamples": @(kR4ForecastRefreshSamples),
         @"writesGameMemory": @NO,
         @"readsGameMemory": @"sampled ProbeRecord values plus live table geometry only while enabled",
         @"requiresMasterSwitch": @NO,
@@ -650,12 +775,37 @@ void EightBallR4Configure(NSString *directory, NSString *stamp, uint64_t session
         @"positionRateFactor": @(eightball_r4::kPositionRateFactor),
         @"identityPolicy": @"sampled ball number only: 0 cue, 1-7 solid, 8 eight, 9-15 stripe",
         @"ownershipLabels": @NO,
-        @"statePolicy": @"raw state 1 tracked; other states transitional or absent; potted count not used",
+        @"statePolicy": @"raw state 1 tracked; other states transitional or absent and never forecast bodies or obstacles; potted count not used",
         @"motionPolicy": @"hysteresis on sampled velocity magnitude; trail is recent observed movement",
-        @"prediction": @NO,
-        @"renderPolicy": @"top_down_physics_coordinate_plot_plus_Y_up_not_projected_onto_game_screen",
-        @"onInvalidSnapshot": @"hide map and erase live tracks; no stale positions",
-        @"onInvalidGeometry": @"hide map; do not reuse previous rectangle",
+        @"prediction": @YES,
+        @"predictionMode": @"experimental_deterministic_physics_forecast_from_sampled_state_only",
+        @"predictionExecutesShots": @NO,
+        @"predictionWritesGameMemory": @NO,
+        @"predictionProbabilities": @NO,
+        @"predictionScopeMeaning": @"highest interaction class encountered: unresolved > any ball contact > any rail contact > direct; not calibrated confidence",
+        @"predictionOutcomes": @[@"not_moving", @"stop", @"pocket_candidate", @"time_limit", @"rail_unresolved"],
+        @"predictionMaxPaths": @16,
+        @"predictionMaxPointsPerPath": @(eightball_r4::kForecastMaxPathPoints),
+        @"predictionMaxHorizonSeconds": @(eightball_r4::kForecastMaxSeconds),
+        @"predictionIntegrationStepSeconds": @(eightball_r4::kForecastStepSeconds),
+        @"predictionMaxIntegrationSteps": @(eightball_r4::kForecastMaxSteps),
+        @"predictionCoefficients": @{
+            @"slidingDeceleration": @(eightball_r4::kForecastSlideDecel),
+            @"rollingDeceleration": @(eightball_r4::kForecastRollDecel),
+            @"spinTransfer": @(eightball_r4::kForecastSpinTransfer),
+            @"slipEpsilon": @(eightball_r4::kForecastSlipEpsilon),
+            @"ballRestitution": @(eightball_r4::kForecastBallRestitution),
+            @"cushionNormalRestitution": @(eightball_r4::kForecastCushionNormalRestitution),
+            @"cushionTangentRetention": @(eightball_r4::kForecastCushionTangentRetention),
+            @"cushionSpinNormalRetention": @(eightball_r4::kForecastCushionSpinNormalRetention),
+            @"cushionSpinTangentRetention": @(eightball_r4::kForecastCushionSpinTangentRetention),
+            @"pocketCaptureRadius": @(eightball_r4::kForecastPocketCaptureRadius),
+        },
+        @"predictionCalibration": @"one_56.36.1_device_trace_offline_only; experimental_short_horizon_not_calibrated_probabilities",
+        @"renderPolicy": @"top_down_physics_coordinate_plot_plus_Y_up_not_projected_onto_game_screen; solid_observed_trails_dashed_identity_forecast",
+        @"onInvalidSnapshot": @"hide map; erase live tracks and forecast; no stale positions",
+        @"onInvalidGeometry": @"hide map; erase forecast; do not reuse previous rectangle",
+        @"forecastFreshness": @"refreshed from current sampled state at the configured cadence; cleared at stop, disable, invalid input and reset",
     });
 }
 
@@ -668,6 +818,7 @@ void EightBallR4SetEnabled(BOOL enabled) {
         R4Emit(@"r4_enabled_changed", @{
             @"enabled": @YES,
             @"mode": @"read_only_top_down_table_map",
+            @"forecastEnabled": @(gR4PredictionEnabled),
             @"writesGameMemory": @NO,
             @"geometryValid": @NO,
             @"liveDataAvailable": @NO,
@@ -680,7 +831,7 @@ void EightBallR4SetEnabled(BOOL enabled) {
     const eightball_r4::Analysis &before = gR4Analyzer.analysis();
     BOOL wroteFinal = NO;
     if (before.acceptedSnapshots > 0 || before.rejectedSnapshots > 0) {
-        R4Emit(@"r4_summary", R4SummaryFields(before, @"disabled"));
+        R4Emit(@"r4_summary", R4SummaryFields(before, gR4Forecast, @"disabled"));
         wroteFinal = YES;
     }
     gR4Enabled = NO;
@@ -688,6 +839,7 @@ void EightBallR4SetEnabled(BOOL enabled) {
     R4Emit(@"r4_enabled_changed", @{
         @"enabled": @NO,
         @"mode": @"read_only_top_down_table_map",
+        @"forecastEnabled": @(gR4PredictionEnabled),
         @"writesGameMemory": @NO,
         @"finalSummaryWritten": @(wroteFinal),
         @"liveDataAvailable": @NO,
@@ -699,6 +851,28 @@ BOOL EightBallR4IsEnabled(void) {
     return gR4Enabled;
 }
 
+void EightBallR4SetPredictionEnabled(BOOL enabled) {
+    if (!gR4Configured) enabled = NO;
+    if (gR4PredictionEnabled == enabled) return;
+    gR4PredictionEnabled = enabled;
+    std::memset(&gR4Forecast, 0, sizeof(gR4Forecast));
+    gR4ForecastCountdown = 0;
+    gR4ForecastWasActive = NO;
+    R4Emit(@"r4_forecast_config_changed", @{
+        @"enabled": @(enabled),
+        @"enabledByDefault": @NO,
+        @"requiresTableMapEnabled": @YES,
+        @"executesShots": @NO,
+        @"writesGameMemory": @NO,
+        @"probabilities": @NO,
+    });
+    R4PublishViewAndPanel(YES);
+}
+
+BOOL EightBallR4IsPredictionEnabled(void) {
+    return gR4PredictionEnabled;
+}
+
 void EightBallR4SetChangeHandler(EightBallR4ChangeHandler handler) {
     gR4ChangeHandler = handler ? [handler copy] : nil;
 }
@@ -706,9 +880,15 @@ void EightBallR4SetChangeHandler(EightBallR4ChangeHandler handler) {
 // The panel status reflects only the R4 analyzer. It does not reuse the
 // experiment's write-related status text.
 NSString *EightBallR4StatusLine(void) {
-    if (!gR4Enabled) return @"R4 OFF - no table reads or drawing";
+    if (!gR4Enabled) {
+        if (gR4PredictionEnabled) {
+            return @"R4 OFF - forecast armed but idle; enable table map to run it. No reads or drawing.";
+        }
+        return @"R4 OFF - no table reads or drawing";
+    }
     const eightball_r4::Analysis &a = gR4Analyzer.analysis();
     if (a.acceptedSnapshots == 0 && a.rejectedSnapshots == 0 && a.sampleNo == 0) {
+        if (gR4PredictionEnabled) return @"R4 WAITING - map and experimental forecast enabled; no sample yet";
         return @"R4 WAITING - enabled; no sample processed yet";
     }
     if (!a.snapshotValid) {
@@ -730,7 +910,21 @@ NSString *EightBallR4StatusLine(void) {
         if (a.tracks[n].onTable && a.tracks[n].outsideBounds) outside++;
     }
     if (outside > 0) {
+        if (gR4PredictionEnabled) {
+            return [NSString stringWithFormat:@"R4 CHECK - %@; %d outside playing area. Forecast withheld.", body, outside];
+        }
         return [NSString stringWithFormat:@"R4 CHECK - %@; %d outside playing area.", body, outside];
+    }
+    if (gR4PredictionEnabled) {
+        const eightball_r4::TrajectoryForecast &f = gR4Forecast;
+        if (!f.valid) {
+            return [NSString stringWithFormat:@"R4 LIVE - %@. Forecast unavailable (mask %u).", body, f.problems];
+        }
+        if (f.inputMovingCount == 0) {
+            return [NSString stringWithFormat:@"R4 LIVE - %@. Experimental forecast idle - no rolling ball.", body];
+        }
+        return [NSString stringWithFormat:@"R4 LIVE - %@. Experimental forecast: %d paths, %d pocket candidate(s), %d unresolved.",
+                body, f.pathCount, f.pocketCandidateCount, f.unresolvedCount];
     }
     return [NSString stringWithFormat:@"R4 LIVE - %@. Geometry read-only.", body];
 }
@@ -768,9 +962,37 @@ void EightBallR4ProcessRecord(const ProbeRecord &rec) {
         ball.velocity.x = raw.velocityX;
         ball.velocity.y = raw.velocityY;
         ball.radius = raw.radius;
+        ball.spinX = raw.spinX;
+        ball.spinY = raw.spinY;
+        ball.spinZ = raw.spinZ;
     }
     const BOOL accepted = gR4Analyzer.Ingest(snapshot);
     const eightball_r4::Analysis &a = gR4Analyzer.analysis();
+
+    // Pure forecast from the just-ingested snapshot. Never reuse a path across
+    // stop, invalid data, map disable or a prediction-toggle reset.
+    if (gR4PredictionEnabled) {
+        const BOOL inputReady = a.snapshotValid && a.geometryValid &&
+            (a.warnings & eightball_r4::kWarningBallOutsidePlayingArea) == 0;
+        if (!inputReady || a.movingBallCount == 0) {
+            std::memset(&gR4Forecast, 0, sizeof(gR4Forecast));
+            gR4ForecastCountdown = 0;
+            gR4ForecastWasActive = NO;
+        } else if (gR4ForecastCountdown <= 0) {
+            eightball_r4::PredictTrajectories(a, &gR4Forecast);
+            gR4ForecastCountdown = kR4ForecastRefreshSamples - 1;
+            if (gR4Forecast.valid && !gR4ForecastWasActive) {
+                gR4ForecastWasActive = YES;
+                R4Emit(@"r4_forecast_summary", R4SummaryFields(a, gR4Forecast, @"motion_onset"));
+            }
+        } else {
+            gR4ForecastCountdown--;
+        }
+    } else {
+        std::memset(&gR4Forecast, 0, sizeof(gR4Forecast));
+        gR4ForecastCountdown = 0;
+        gR4ForecastWasActive = NO;
+    }
 
     // Log only real state changes; the map itself refreshes at the sample rate.
     int statusKey = 0;
@@ -796,7 +1018,7 @@ void EightBallR4ProcessRecord(const ProbeRecord &rec) {
         gR4SummaryCounter++;
         if (gR4SummaryCounter >= kR4SummaryIntervalSamples) {
             gR4SummaryCounter = 0;
-            R4Emit(@"r4_summary", R4SummaryFields(a, @"periodic"));
+            R4Emit(@"r4_summary", R4SummaryFields(a, gR4Forecast, @"periodic"));
         }
     }
 

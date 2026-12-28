@@ -15,6 +15,10 @@ void EightBallR4ProcessRecord(const ProbeRecord &rec);
 UIView *EightBallR4CreateView(void);
 void EightBallR4SetEnabled(BOOL enabled);
 BOOL EightBallR4IsEnabled(void);
+// Separate default-off opt-in. Forecasts are computed only while the R4 table
+// map is enabled; Master is independent, and no forecast executes a shot.
+void EightBallR4SetPredictionEnabled(BOOL enabled);
+BOOL EightBallR4IsPredictionEnabled(void);
 void EightBallR4SetChangeHandler(EightBallR4ChangeHandler handler);
 NSString *EightBallR4StatusLine(void);
 

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build the v8.4 probe: opt-in R4A read-only table map beside R3 spin/English, R2 power and retained v7 aim.
+# Build the v8.5 probe: opt-in R4A read-only map plus default-off experimental R4B forecast beside R3 spin/English, R2 power and retained v7 aim.
 # Needs macOS + Xcode command-line tools. No Theos required.
 set -euo pipefail
 cd "$(dirname "$0")"
